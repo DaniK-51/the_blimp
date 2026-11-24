@@ -1,0 +1,29 @@
+cmake_minimum_required(VERSION 3.22)
+project(blimp_fc LANGUAGES C CXX ASM)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+# Ядро — чистая логика без HAL: собирается и в прошивку, и в хостовые тесты.
+add_library(blimp_core STATIC
+    src/core/bridge/esp_link.cpp
+    src/core/control/control.cpp
+    src/core/estimator/estimator.cpp
+    src/core/failsafe/failsafe.cpp
+    src/core/mixer/mixer.cpp
+)
+target_include_directories(blimp_core PUBLIC src)
+target_compile_options(blimp_core PRIVATE -Wall)
+
+if(CMAKE_CROSSCOMPILING)
+    # Прошивка для STM32F722 (Mamba F722 APP).
+    # Тулчейн: cmake -B build-fw -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-arm-none-eabi.cmake
+    include(cmake/firmware.cmake)
+else()
+    # Хостовая сборка: только юнит-тесты логики.
+    message(STATUS "Host build: unit tests only (ctest)")
+    enable_testing()
+    add_subdirectory(tests)
+endif()

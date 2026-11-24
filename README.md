@@ -26,21 +26,50 @@
 
 ```
 firmware/
-├── README.md
+├── CMakeLists.txt                   # ядро + (при кросс-сборке) цель прошивки
+├── cmake/                           # тулчейн arm-none-eabi, цель прошивки
+├── scripts/fetch_hal.sh             # скачивание STM32CubeF7 (не в git)
 ├── docs/
 │   ├── architecture.md              # архитектура прошивки
 │   ├── hardware.md                  # железо, пины, периферия
 │   ├── protocol-esp-fc.md           # протокол ESP ↔ FC (UART)
 │   └── adr/
-│       └── 0001-firmware-from-scratch.md
-└── src/                             # исходники (после выбора стека)
+│       ├── 0001-firmware-from-scratch.md
+│       └── 0002-technology-stack.md
+├── src/
+│   ├── core/                        # чистая логика без HAL (тестируется на хосте)
+│   │   ├── bridge/                  # парсер кадров ESP → FC (готов)
+│   │   ├── mixer/                   # матрица 4 моторов (готов)
+│   │   ├── estimator/               # ориентация + позиция (заготовка)
+│   │   ├── control/                 # контур управления (заготовка)
+│   │   └── failsafe/                # безопасность (заготовка)
+│   ├── board/                       # Mamba F722 APP: тактирование, пины
+│   ├── drivers/                     # интерфейсы драйверов (IMU, UART, DShot)
+│   └── main.cpp                     # суперцикл
+└── tests/                           # юнит-тесты ядра (ctest)
+```
+
+## Сборка и тесты
+
+```bash
+# Тесты ядра на хосте:
+cmake -S . -B build && cmake --build build && ctest --test-dir build
+
+# Прошивка (arm-none-eabi-gcc + STM32CubeF7):
+./scripts/fetch_hal.sh   # один раз, нужен доступ к GitHub
+cmake -B build-fw -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-arm-none-eabi.cmake
+cmake --build build-fw   # -> build-fw/blimp_fc.elf
 ```
 
 ## Статус
 
 - [x] Репозиторий создан, новая спека зафиксирована
-- [ ] Выбран стек: язык, тулчейн, база драйверов (HAL/регистры), RTOS или суперцикл
-- [ ] Скелет прошивки: тактирование, UART-консоль на Mamba F722 APP
+- [x] Стек выбран: C++20 + STM32 HAL + суперцикл (ADR-0002)
+- [x] Скелет прошивки: CMake, тулчейн, суперцикл, linker script (с TODO по MCU)
+- [x] Протокол ESP ↔ FC: парсер кадров + кодирование, тесты на хосте
+- [x] Mixer: матрица 4 моторов, тесты
+- [ ] Сборка прошивки проверена на железе (нет сети для скачивания HAL — см. TODO)
 - [ ] Драйверы: IMU, CRSF (ELRS), DShot, UART-приём от ESP
-- [ ] Протокол ESP ↔ FC, приём UWB-позиции
-- [ ] Estimator (ориентация + позиция), control, mixer
+- [ ] Уточнить модель MCU Mamba F722 APP: тактирование, linker script, пины
+- [ ] Estimator (ориентация + позиция), control (PID, position hold)
+- [ ] Failsafe: таймауты, деградация по батарее
