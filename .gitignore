@@ -1,0 +1,20 @@
+# Build artifacts
+build/
+*.o
+*.d
+*.elf
+*.bin
+*.hex
+*.map
+*.lst
+*.list
+
+# IDE / editor
+.vscode/
+.idea/
+*.swp
+*~
+
+# Python (tools, генераторы)
+__pycache__/
+.venv/
