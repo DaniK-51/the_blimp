@@ -1,5 +1,8 @@
 # Build artifacts
 build/
+build-fw/
+cmake-build-*/
+third_party/
 *.o
 *.d
 *.elf

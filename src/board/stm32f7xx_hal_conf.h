@@ -1,14 +1,16 @@
 /* Конфигурация STM32 HAL (по шаблону stm32f7xx_hal_conf_template.h).
- * TODO: сверить значения с фактической платой Mamba F722 APP. */
+ * Тактирование и назначения периферии — в src/blimp_config.h (переопределяемо через -D). */
 
 #pragma once
+
+#include "blimp_config.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/* --- Частоты внешних источников (TODO: проверить по схеме платы) --- */
-#define HSE_VALUE    8000000U   /* кварц HSE, Гц */
+/* --- Частоты внешних источников --- */
+#define HSE_VALUE    BLIMP_HSE_HZ
 #define HSI_VALUE    16000000U
 #define LSI_VALUE    32000U
 #define LSE_VALUE    32768U

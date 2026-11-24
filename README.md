@@ -37,6 +37,7 @@ firmware/
 │       ├── 0001-firmware-from-scratch.md
 │       └── 0002-technology-stack.md
 ├── src/
+│   ├── blimp_config.h               # ВСЕ ручки: MCU, тактирование, UART/SPI/пины (переопределяемо через -D)
 │   ├── core/                        # чистая логика без HAL (тестируется на хосте)
 │   │   ├── bridge/                  # парсер кадров ESP → FC (готов)
 │   │   ├── mixer/                   # матрица 4 моторов (готов)
@@ -69,6 +70,7 @@ cmake --build build-fw   # -> build-fw/blimp_fc.elf
 - [x] Протокол ESP ↔ FC: парсер кадров + кодирование, тесты на хосте
 - [x] Mixer: матрица 4 моторов, тесты
 - [ ] Сборка прошивки проверена на железе (нет сети для скачивания HAL — см. TODO)
+- [ ] Уточнить по плате значения в `src/blimp_config.h` (пины, UART, кварц, MCU)
 - [ ] Драйверы: IMU, CRSF (ELRS), DShot, UART-приём от ESP
 - [ ] Уточнить модель MCU Mamba F722 APP: тактирование, linker script, пины
 - [ ] Estimator (ориентация + позиция), control (PID, position hold)

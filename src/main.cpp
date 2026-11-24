@@ -5,6 +5,7 @@
 // Логики здесь быть не должно — только сборка модулей (docs/architecture.md, слой 3).
 
 #include "board/board.hpp"
+#include "blimp_config.h"
 #include "core/bridge/esp_link.hpp"
 #include "core/control/control.hpp"
 #include "core/estimator/estimator.hpp"
@@ -14,6 +15,9 @@
 #include <stm32f7xx_hal.h>
 
 namespace {
+
+// Базовый тик суперцикла задаётся в blimp_config.h (BLIMP_LOOP_HZ).
+constexpr uint32_t kTickMs = 1000U / BLIMP_LOOP_HZ;
 
 blimp::estimator::Estimator estimator;
 blimp::control::Controller controller;
@@ -33,7 +37,7 @@ int main()
     uint32_t last_ms = HAL_GetTick();
     while (true) {
         const uint32_t now_ms = HAL_GetTick();
-        if (now_ms == last_ms) {
+        if (now_ms - last_ms < kTickMs) {
             continue;  // ждём следующий тик (TODO: тик от аппаратного таймера, не SysTick)
         }
         const float dt_s = static_cast<float>(now_ms - last_ms) * 1e-3f;
