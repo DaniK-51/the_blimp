@@ -6,7 +6,6 @@
 
 #include "board/board.hpp"
 #include "blimp_config.h"
-#include "core/bridge/esp_link.hpp"
 #include "core/control/control.hpp"
 #include "core/estimator/estimator.hpp"
 #include "core/failsafe/failsafe.hpp"
@@ -23,7 +22,6 @@ blimp::estimator::Estimator estimator;
 blimp::control::Controller controller;
 blimp::failsafe::Monitor failsafe;
 blimp::mixer::Mixer mixer;
-blimp::esp_link::Parser esp_parser;
 blimp::control::Setpoint setpoint;
 
 }  // namespace
@@ -43,10 +41,8 @@ int main()
         const float dt_s = static_cast<float>(now_ms - last_ms) * 1e-3f;
         last_ms = now_ms;
 
-        // 1. Ввод: подкачка UART от ESP -> esp_parser.feed(b) ->
-        //    estimator.update_uwb(esp_parser.position(), dt_s); чтение IMU; RC (CRSF).
-        // TODO: драйверы.
-        (void)esp_parser;
+        // 1. Ввод: приём MAVLink-потока от ESP-моста (UART) — UWB-позиция
+        //    -> estimator.update_uwb(); RC по CRSF; чтение IMU. TODO: драйверы.
 
         // 2. Оценка состояния: estimator.predict(imu, dt_s). TODO.
 

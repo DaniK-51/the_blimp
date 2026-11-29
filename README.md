@@ -11,7 +11,8 @@
 | Моторы | 4 × BLDC через ESC | вывод — DShot |
 | Радиоуправление | ELRS RX | протокол — CRSF (UART) |
 | Локализация | **1 × UWB-tag** | координаты в помещении |
-| Мост UWB | **ESP** (UART) | принимает данные UWB и передаёт их в FC по UART |
+| Мост UWB + телеметрии | **ESP** (UART + Wi-Fi) | UWB-данные в FC по UART; телеметрия/команды/миссии — MAVLink 2 по Wi-Fi |
+| Флот | несколько дирижаблей | SysID 1..N на аппарат (см. `BLIMP_SYSID`) |
 
 ### Ключевые изменения спеки (относительно прошлой итерации)
 
@@ -32,14 +33,15 @@ firmware/
 ├── docs/
 │   ├── architecture.md              # архитектура прошивки
 │   ├── hardware.md                  # железо, пины, периферия
-│   ├── protocol-esp-fc.md           # протокол ESP ↔ FC (UART)
+│   ├── protocol.md                  # протокол борта: MAVLink 2 (диалект)
 │   └── adr/
 │       ├── 0001-firmware-from-scratch.md
-│       └── 0002-technology-stack.md
+│       ├── 0002-technology-stack.md
+│       └── 0003-ground-link-mavlink-wifi.md
 ├── src/
 │   ├── blimp_config.h               # ВСЕ ручки: MCU, тактирование, UART/SPI/пины (переопределяемо через -D)
 │   ├── core/                        # чистая логика без HAL (тестируется на хосте)
-│   │   ├── bridge/                  # парсер кадров ESP → FC (готов)
+│   │   ├── mavlink/                 # стек MAVLink 2 (диалект) — план, этап 0
 │   │   ├── mixer/                   # матрица 4 моторов (готов)
 │   │   ├── estimator/               # ориентация + позиция (заготовка)
 │   │   ├── control/                 # контур управления (заготовка)
@@ -67,11 +69,10 @@ cmake --build build-fw   # -> build-fw/blimp_fc.elf
 - [x] Репозиторий создан, новая спека зафиксирована
 - [x] Стек выбран: C++20 + STM32 HAL + суперцикл (ADR-0002)
 - [x] Скелет прошивки: CMake, тулчейн, суперцикл, linker script (с TODO по MCU)
-- [x] Протокол ESP ↔ FC: парсер кадров + кодирование, тесты на хосте
 - [x] Mixer: матрица 4 моторов, тесты
 - [ ] Сборка прошивки проверена на железе (нет сети для скачивания HAL — см. TODO)
 - [ ] Уточнить по плате значения в `src/blimp_config.h` (пины, UART, кварц, MCU)
-- [ ] Драйверы: IMU, CRSF (ELRS), DShot, UART-приём от ESP
-- [ ] Уточнить модель MCU Mamba F722 APP: тактирование, linker script, пины
+- [ ] Стек MAVLink 2 (диалект v0), golden-тесты — этап 0 плана
+- [ ] Драйверы: IMU, CRSF (ELRS), DShot, UART к ESP-мосту
 - [ ] Estimator (ориентация + позиция), control (PID, position hold)
 - [ ] Failsafe: таймауты, деградация по батарее

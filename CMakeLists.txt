@@ -8,7 +8,6 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 # Ядро — чистая логика без HAL: собирается и в прошивку, и в хостовые тесты.
 add_library(blimp_core STATIC
-    src/core/bridge/esp_link.cpp
     src/core/control/control.cpp
     src/core/estimator/estimator.cpp
     src/core/failsafe/failsafe.cpp

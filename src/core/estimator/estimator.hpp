@@ -1,7 +1,5 @@
 #pragma once
 
-#include "core/bridge/esp_link.hpp"
-
 #include <cstdint>
 
 namespace blimp::estimator {
@@ -11,6 +9,16 @@ struct ImuSample {
     float gyro_rps[3] = {0.0f, 0.0f, 0.0f};   // rad/s
     float accel_mps2[3] = {0.0f, 0.0f, 0.0f}; // м/с²
     uint32_t t_us = 0;
+};
+
+// UWB-позиция от бортового моста (ESP → FC, MAVLink-сообщение диалекта).
+// Локальные координаты зала, метры.
+struct UwbSample {
+    float x_m = 0.0f;
+    float y_m = 0.0f;
+    float z_m = 0.0f;
+    uint16_t age_ms = 0;  // возраст данных на момент отправки мостом
+    bool valid = false;   // есть ли валидный UWB-фикс
 };
 
 struct Attitude {
@@ -27,14 +35,14 @@ struct State {
     bool uwb_valid = false;
 };
 
-// Оценка состояния: IMU (ориентация) + UWB от ESP (позиция).
+// Оценка состояния: IMU (ориентация) + UWB от моста (позиция).
 // TODO: реализовать — complementary/Madgwick для ориентации,
 // сглаживание UWB-позиции (например, alpha-фильтр / калиман).
 class Estimator {
 public:
     void reset();
     void predict(const ImuSample &imu, float dt_s);
-    void update_uwb(const esp_link::Position &p, float dt_s);
+    void update_uwb(const UwbSample &p, float dt_s);
 
     const State &state() const { return state_; }
 

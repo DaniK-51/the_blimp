@@ -8,6 +8,5 @@ function(add_blimp_test name)
     add_test(NAME ${name} COMMAND ${name})
 endfunction()
 
-add_blimp_test(test_esp_link)
 add_blimp_test(test_mixer)
 add_blimp_test(test_failsafe)

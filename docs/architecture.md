@@ -20,7 +20,7 @@
 |--------|----------------|----------------|
 | `board` | тактирование, пины, периферия Mamba F722 APP | да |
 | `drivers` | IMU (SPI), UART, DShot (ESC), CRSF (ELRS), ADC (батарея) | да (за интерфейсом) |
-| `bridge` | приём UWB-позиции от ESP по UART (см. [protocol-esp-fc.md](protocol-esp-fc.md)) | нет (парсер) |
+| `mavlink` | стек MAVLink 2 (диалект): телеметрия/команды/миссии/параметры, UWB-позиция от моста (см. [protocol.md](protocol.md)) | нет (парсеры/кодирование) |
 | `estimator` | ориентация (Madgwick / complementary), позиция (UWB + сглаживание) | нет |
 | `control` | ручной режим (rate/attitude), далее — удержание позиции | нет |
 | `mixer` | матрица 4 моторов (forward/roll/pitch/yaw), bidirectional | нет |
@@ -33,9 +33,9 @@
 ```
 ELRS RX --CRSF(UART)--> rc_input -----------+
 IMU ------SPI----------> estimator --+      |
-UWB tag ~ RF ~ ESP --UART--> bridge -+--> control --> mixer --DShot--> ESC --> моторы
-                                     |
-                                     +--> telemetry --UART--> ESP / ELRS
+ESP-мост --MAVLink(UART)--> mavlink --+--> control --> mixer --DShot--> ESC --> моторы
+  (UWB позиция)                       |
+                                     +--> mavlink --UART--> ESP-мост --Wi-Fi--> земля
 ```
 
 ## Слои

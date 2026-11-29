@@ -14,7 +14,7 @@ void Estimator::predict(const ImuSample &imu, float dt_s)
     (void)dt_s;
 }
 
-void Estimator::update_uwb(const esp_link::Position &p, float dt_s)
+void Estimator::update_uwb(const UwbSample &p, float dt_s)
 {
     // TODO: сглаживание позиции и оценка скорости.
     (void)dt_s;
