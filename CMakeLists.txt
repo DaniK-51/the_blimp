@@ -16,13 +16,20 @@ add_library(blimp_core STATIC
 target_include_directories(blimp_core PUBLIC src)
 target_compile_options(blimp_core PRIVATE -Wall)
 
+# MAVLink C-диалект (сгенерированный из dialects/blimp.xml) — общий для
+# прошивки, симулятора и тестов. Регенерация: scripts/generate_mavlink.py
+# SYSTEM — подавляем предупреждения сгенерированных заголовков.
+add_library(mavlink_c INTERFACE)
+target_include_directories(mavlink_c SYSTEM INTERFACE ${CMAKE_SOURCE_DIR}/src/core/mavlink/generated)
+
 if(CMAKE_CROSSCOMPILING)
     # Прошивка для STM32F722 (Mamba F722 APP).
     # Тулчейн: cmake -B build-fw -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-arm-none-eabi.cmake
     include(cmake/firmware.cmake)
 else()
-    # Хостовая сборка: только юнит-тесты логики.
-    message(STATUS "Host build: unit tests only (ctest)")
+    # Хостовая сборка: юнит-тесты + симулятор.
+    message(STATUS "Host build: unit tests + sim (ctest)")
     enable_testing()
     add_subdirectory(tests)
+    add_subdirectory(sim)
 endif()

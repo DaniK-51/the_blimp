@@ -29,7 +29,12 @@
 firmware/
 ├── CMakeLists.txt                   # ядро + (при кросс-сборке) цель прошивки
 ├── cmake/                           # тулчейн arm-none-eabi, цель прошивки
-├── scripts/fetch_hal.sh             # скачивание STM32CubeF7 (не в git)
+├── dialects/blimp.xml               # MAVLink-диалект v0 (источник истины)
+├── scripts/
+│   ├── generate_mavlink.py          # генерация C-стека из диалекта (pymavlink)
+│   ├── golden_vectors.py            # golden-векторы (кросс-проверка с pymavlink)
+│   └── fetch_hal.sh                 # скачивание STM32CubeF7 (не в git)
+├── .github/workflows/ci.yml         # CI: сборка, тесты, smoke-запуск sim
 ├── docs/
 │   ├── architecture.md              # архитектура прошивки
 │   ├── hardware.md                  # железо, пины, периферия
@@ -41,7 +46,7 @@ firmware/
 ├── src/
 │   ├── blimp_config.h               # ВСЕ ручки: MCU, тактирование, UART/SPI/пины (переопределяемо через -D)
 │   ├── core/                        # чистая логика без HAL (тестируется на хосте)
-│   │   ├── mavlink/                 # стек MAVLink 2 (диалект) — план, этап 0
+│   │   ├── mavlink/generated/       # сгенерированный C-стек MAVLink 2 (в git)
 │   │   ├── mixer/                   # матрица 4 моторов (готов)
 │   │   ├── estimator/               # ориентация + позиция (заготовка)
 │   │   ├── control/                 # контур управления (заготовка)
@@ -49,6 +54,9 @@ firmware/
 │   ├── board/                       # Mamba F722 APP: тактирование, пины
 │   ├── drivers/                     # интерфейсы драйверов (IMU, UART, DShot)
 │   └── main.cpp                     # суперцикл
+├── sim/                             # SITL: виртуальный дирижабль (хост)
+│   ├── physics/                     # физдвижок (скелет — этап 1)
+│   └── sitl/main.cpp                # запуск: физика + MAVLink-телеметрия по UDP
 └── tests/                           # юнит-тесты ядра (ctest)
 ```
 
@@ -70,6 +78,9 @@ cmake --build build-fw   # -> build-fw/blimp_fc.elf
 - [x] Стек выбран: C++20 + STM32 HAL + суперцикл (ADR-0002)
 - [x] Скелет прошивки: CMake, тулчейн, суперцикл, linker script (с TODO по MCU)
 - [x] Mixer: матрица 4 моторов, тесты
+- [x] **Этап 0 плана**: MAVLink-диалект v0 (генерация C-стека, golden-тесты,
+  кросс-проверка с pymavlink), скелет `sim/` (запускается, шлёт телеметрию
+  по UDP), CI (сборка + тесты + smoke sim)
 - [ ] Сборка прошивки проверена на железе (нет сети для скачивания HAL — см. TODO)
 - [ ] Уточнить по плате значения в `src/blimp_config.h` (пины, UART, кварц, MCU)
 - [ ] Стек MAVLink 2 (диалект v0), golden-тесты — этап 0 плана

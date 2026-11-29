@@ -73,4 +73,4 @@ target_link_options(blimp_fc PRIVATE
     -Wl,-Map=${CMAKE_BINARY_DIR}/blimp_fc.map
 )
 
-target_link_libraries(blimp_fc PRIVATE blimp_core)
+target_link_libraries(blimp_fc PRIVATE blimp_core mavlink_c)
