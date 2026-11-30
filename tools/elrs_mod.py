@@ -41,13 +41,22 @@ ADDR_BROADCAST = 0x00
 ADDR_RADIO = 0xEA
 
 
-def engage_bridge(ser):
+def engage_bridge(ser, baud=420000):
     """Включает мост USB -> внутренний радиомодуль (EdgeTX CLI: rfmod 0).
-    С аргументом hangup мост завершается при закрытии порта (DTR drop)."""
+
+    ВАЖНО: EdgeTX инициализирует UART модуля на боде USB-соединения, а
+    ELRS-модуль говорит на 420000 -> после включения моста переключаем бод
+    порта (мост отслеживает смену и перенастраивает UART модуля).
+    Выход из моста через usbipd невозможен (DTR/break не проходят) —
+    требуется физическое переподключение USB-кабеля пульта.
+    """
     ser.reset_input_buffer()
     ser.write(b"serialpassthrough rfmod 0 hangup\r\n")
     time.sleep(0.6)
     ser.read(4096)  # эхо/баннер
+    ser.baudrate = baud
+    time.sleep(0.5)
+    ser.read(4096)
 
 
 def crc8_dvb_s2(data):
@@ -88,8 +97,8 @@ class Module:
     def __exit__(self, *exc):
         self.close()
 
-    def bridge(self):
-        engage_bridge(self.ser)
+    def bridge(self, baud=420000):
+        engage_bridge(self.ser, baud)
         return self
 
     def send(self, ftype, payload):
