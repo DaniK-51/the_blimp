@@ -74,3 +74,9 @@ target_link_options(blimp_fc PRIVATE
 )
 
 target_link_libraries(blimp_fc PRIVATE blimp_core mavlink_c)
+
+# Артефакты для заливки: .bin/.hex (tools/flash.sh)
+add_custom_command(TARGET blimp_fc POST_BUILD
+    COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:blimp_fc> ${CMAKE_BINARY_DIR}/blimp_fc.bin
+    COMMAND ${CMAKE_OBJCOPY} -O ihex $<TARGET_FILE:blimp_fc> ${CMAKE_BINARY_DIR}/blimp_fc.hex
+    COMMENT "Generating blimp_fc.bin / blimp_fc.hex")

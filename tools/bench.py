@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""Bench-обвязка: работа с реальным железом из шелла.
+
+Команды:
+  ports                 — список serial-портов, видимых WSL
+  identify [port]       — что прошито на плате: DFU / Betaflight / MAVLink / тишина
+  listen [port] [--s N] — слушать порт: сырые байты, MAVLink-кадры, CRSF-кадры
+  rc [port]             — показывать RC-каналы (CRSF/RC_CHANNELS), Ctrl+C — выход
+
+Примеры:
+  python3 tools/bench.py identify
+  python3 tools/bench.py listen /dev/ttyACM0 --s 5
+"""
+
+import argparse
+import subprocess
+import sys
+import time
+
+try:
+    import serial
+    from serial.tools import list_ports
+except ImportError:
+    sys.exit("Нужен pyserial: pip install pyserial")
+
+MAV_STX = (0xFE, 0xFD)  # MAVLink v1 / v2
+CRSF_SYNC = 0xC8
+
+
+def cmd_ports(_args):
+    ports = list(list_ports.comports())
+    if not ports:
+        print("Serial-порты не найдены.")
+        print("Плата подключена к Windows? Подключите к WSL: см. tools/README.md (usbipd).")
+        return 1
+    for p in ports:
+        print(f"{p.device:20} {p.description}  (hwid: {p.hwid})")
+    return 0
+
+
+def sniff(port, seconds, baud):
+    """Слушает порт и классифицирует трафик."""
+    stats = {"bytes": 0, "mav_v1": 0, "mav_v2": 0, "crsf": 0}
+    ascii_sample = b""
+    with serial.Serial(port, baud, timeout=0.1) as s:
+        s.reset_input_buffer()
+        end = time.time() + seconds
+        while time.time() < end:
+            data = s.read(256)
+            if not data:
+                continue
+            stats["bytes"] += len(data)
+            if len(ascii_sample) < 200:
+                ascii_sample += data
+            for i, b in enumerate(data):
+                if b == 0xFE:
+                    stats["mav_v1"] += 1
+                elif b == 0xFD:
+                    stats["mav_v2"] += 1
+                elif b == CRSF_SYNC and i + 1 < len(data):
+                    stats["crsf"] += 1
+    return stats, ascii_sample
+
+
+def probe_betaflight(port):
+    """CLI-проба Betaflight: '#' должен вернуть приглашение '#'."""
+    try:
+        with serial.Serial(port, 115200, timeout=0.5) as s:
+            s.reset_input_buffer()
+            s.write(b"\r\n")
+            time.sleep(0.2)
+            s.write(b"#\r\n")
+            time.sleep(0.5)
+            return s.read(4096)
+    except serial.SerialException as e:
+        return f"<ошибка порта: {e}>".encode()
+
+
+def dfu_present():
+    try:
+        out = subprocess.run(["dfu-util", "-l"], capture_output=True, text=True, timeout=10)
+        return "Found DFU" in out.stdout or "[0a]" in out.stdout
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return False
+
+
+def classify(stats, cli_response):
+    if isinstance(cli_response, bytes) and (b"#" in cli_response or b"CLI" in cli_response or b"betaflight" in cli_response.lower()):
+        return "Betaflight (CLI отвечает)"
+    if stats["mav_v1"] or stats["mav_v2"]:
+        return "MAVLink-прошивка (кадры в эфире)"
+    if stats["crsf"]:
+        return "CRSF-трафик (приёмник/телеметрия)"
+    if stats["bytes"]:
+        return "Непонятный трафик (см. listen)"
+    return "Тишина: не прошита / не та скорость / не тот UART"
+
+
+def cmd_identify(args):
+    if dfu_present():
+        print("Найдено DFU-устройство (STM32 bootloader) — можно заливать: tools/flash.sh")
+    ports = [args.port] if args.port else [p.device for p in list_ports.comports()]
+    if not ports:
+        print("Serial-порты не найдены.")
+        print("Если плата втыкана в Windows — подключите к WSL (tools/README.md, usbipd).")
+        return 1
+    for p in ports:
+        print(f"--- {p} ---")
+        stats, _ = sniff(p, 2.0, 115200)
+        cli = probe_betaflight(p)
+        verdict = classify(stats, cli)
+        print(f"  байт за 2с: {stats['bytes']}  (MAV1={stats['mav_v1']}, MAV2={stats['mav_v2']}, CRSF={stats['crsf']})")
+        print(f"  вердикт: {verdict}")
+    return 0
+
+
+def cmd_listen(args):
+    baud = args.baud
+    stats, sample = sniff(args.port or first_port(), args.seconds, baud)
+    print(f"байт за {args.seconds}с: {stats}")
+    text = sample.decode("ascii", errors="replace")
+    print(f"сэмпл (ascii): {text!r}")
+    return 0
+
+
+def first_port():
+    ports = list(list_ports.comports())
+    if not ports:
+        sys.exit("Нет serial-портов (см. tools/README.md).")
+    return ports[0].device
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("ports", help="список serial-портов")
+
+    p = sub.add_parser("identify", help="что прошито на плате")
+    p.add_argument("port", nargs="?", default=None)
+
+    p = sub.add_parser("listen", help="слушать порт")
+    p.add_argument("port", nargs="?", default=None)
+    p.add_argument("--s", dest="seconds", type=float, default=5.0, help="секунд")
+
+    p = sub.add_parser("rc", help="показывать RC-каналы (TODO)")
+    p.add_argument("port", nargs="?", default=None)
+    p.add_argument("--baud", type=int, default=115200)
+
+    args = ap.parse_args()
+    if args.cmd == "ports":
+        return cmd_ports(args)
+    if args.cmd == "identify":
+        return cmd_identify(args)
+    if args.cmd == "listen":
+        return cmd_listen(args)
+    if args.cmd == "rc":
+        print("TODO: будет после реализации CRSF-парсера в прошивке (RC_CHANNELS по MAVLink).")
+        return 0
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
