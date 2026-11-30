@@ -41,12 +41,13 @@ ADDR_BROADCAST = 0x00
 ADDR_RADIO = 0xEA
 
 
-def engage_bridge(ser, baud=420000):
+def engage_bridge(ser, baud=3750000):
     """Включает мост USB -> внутренний радиомодуль (EdgeTX CLI: rfmod 0).
 
-    ВАЖНО: EdgeTX инициализирует UART модуля на боде USB-соединения, а
-    ELRS-модуль говорит на 420000 -> после включения моста переключаем бод
-    порта (мост отслеживает смену и перенастраивает UART модуля).
+    ВАЖНО: EdgeTX инициализирует UART модуля на боде USB-соединения.
+    Внутренний модуль TX12 MK2 работает на **3.75M** (SYS -> Hardware ->
+    Internal RF / Baudrate) — после включения моста переключаем бод порта
+    (мост отслеживает смену и перенастраивает UART модуля).
     Выход из моста через usbipd невозможен (DTR/break не проходят) —
     требуется физическое переподключение USB-кабеля пульта.
     """
@@ -97,7 +98,7 @@ class Module:
     def __exit__(self, *exc):
         self.close()
 
-    def bridge(self, baud=420000):
+    def bridge(self, baud=3750000):
         engage_bridge(self.ser, baud)
         return self
 
