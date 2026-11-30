@@ -27,13 +27,19 @@ MAV_STX = (0xFE, 0xFD)  # MAVLink v1 / v2
 CRSF_SYNC = 0xC8
 
 
+def is_real_port(p):
+    # WSL рисует /dev/ttyS* как заглушки COM-портов Windows (hwid n/a) — пропускаем.
+    return p.hwid not in (None, "n/a") or p.device.startswith(("/dev/ttyACM", "/dev/ttyUSB"))
+
+
 def cmd_ports(_args):
     ports = list(list_ports.comports())
-    if not ports:
-        print("Serial-порты не найдены.")
+    real = [p for p in ports if is_real_port(p)]
+    if not real:
+        print("Реальные serial-порты не найдены" + (f" (есть {len(ports)} виртуальных ttyS*)." if ports else "."))
         print("Плата подключена к Windows? Подключите к WSL: см. tools/README.md (usbipd).")
         return 1
-    for p in ports:
+    for p in real:
         print(f"{p.device:20} {p.description}  (hwid: {p.hwid})")
     return 0
 
@@ -80,7 +86,10 @@ def dfu_present():
     try:
         out = subprocess.run(["dfu-util", "-l"], capture_output=True, text=True, timeout=10)
         return "Found DFU" in out.stdout or "[0a]" in out.stdout
-    except (FileNotFoundError, subprocess.TimeoutExpired):
+    except FileNotFoundError:
+        print("[!] dfu-util не установлен — DFU-устройства не проверяем (sudo apt install dfu-util)")
+        return False
+    except subprocess.TimeoutExpired:
         return False
 
 
@@ -99,14 +108,18 @@ def classify(stats, cli_response):
 def cmd_identify(args):
     if dfu_present():
         print("Найдено DFU-устройство (STM32 bootloader) — можно заливать: tools/flash.sh")
-    ports = [args.port] if args.port else [p.device for p in list_ports.comports()]
+    ports = [args.port] if args.port else [p.device for p in list_ports.comports() if is_real_port(p)]
     if not ports:
         print("Serial-порты не найдены.")
         print("Если плата втыкана в Windows — подключите к WSL (tools/README.md, usbipd).")
         return 1
     for p in ports:
         print(f"--- {p} ---")
-        stats, _ = sniff(p, 2.0, 115200)
+        try:
+            stats, _ = sniff(p, 2.0, 115200)
+        except serial.SerialException as e:
+            print(f"  не удалось открыть порт: {e}")
+            continue
         cli = probe_betaflight(p)
         verdict = classify(stats, cli)
         print(f"  байт за 2с: {stats['bytes']}  (MAV1={stats['mav_v1']}, MAV2={stats['mav_v2']}, CRSF={stats['crsf']})")
@@ -124,10 +137,10 @@ def cmd_listen(args):
 
 
 def first_port():
-    ports = list(list_ports.comports())
+    ports = [p.device for p in list_ports.comports() if is_real_port(p)]
     if not ports:
-        sys.exit("Нет serial-портов (см. tools/README.md).")
-    return ports[0].device
+        sys.exit("Нет real serial-портов (см. tools/README.md).")
+    return ports[0]
 
 
 def main():
