@@ -60,7 +60,26 @@ python3 tools/bench.py listen /dev/ttyACM0 --s 5   # сырые байты / MAV
 проблема не в софте: проверить линк/пайку (см. чек-лист в tools/README).
 После passthrough — перезагрузка платы (переткнуть USB).
 
-## 4. Пульт с backpack (диагностика)
+## 4. Пульт (RadioMaster TX12) — `tools/radio.py`
+
+Пульт по USB отдаёт CLI (прошивка пульта): `ls`, `read`, `readsd`, `set`,
+`serialpassthrough`, `reboot`, `play`, `beep`. Инструмент:
+
+```bash
+python3 tools/radio.py attach              # переподключить USB к WSL (после каждого ребута!)
+python3 tools/radio.py ls /                # SD-карта пульта
+python3 tools/radio.py run <cli-команда>   # любая CLI-команда
+python3 tools/radio.py shell               # интерактивная оболочка (стрелки/история)
+python3 tools/radio.py reboot              # перезагрузка
+python3 tools/radio.py sniff --s 5         # пассивный слушатель
+python3 tools/radio.py raw                 # сырой мост терминал <-> порт
+```
+
+На SD: `/MODELS/*.yml` (конфиги моделей EdgeTX-формата),
+`/SCRIPTS/TOOLS/elrsV3.lua` (ELRS Lua). Открытый вопрос: аргументы
+`serialpassthrough <port type> <port number>` — мост к внутреннему ELRS-модулю.
+
+## 5. Пульт с backpack (диагностика)
 
 Backpack **не входит** в архитектуру полёта (ADR-0003), но на стенде пригоден как
 дополнительный диагностический канал: backpack поднимает Wi-Fi AP
