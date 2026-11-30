@@ -12,6 +12,7 @@ add_library(blimp_core STATIC
     src/core/estimator/estimator.cpp
     src/core/failsafe/failsafe.cpp
     src/core/mixer/mixer.cpp
+    src/core/rc/crsf.cpp
 )
 target_include_directories(blimp_core PUBLIC src)
 target_compile_options(blimp_core PRIVATE -Wall)
