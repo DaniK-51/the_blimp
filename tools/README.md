@@ -17,6 +17,10 @@ usbipd attach --wsl --busid <X-Y>            # после каждого пер�
 
 После `attach` в WSL появляется `/dev/ttyACM0` (или `/dev/ttyUSB0` для USB-UART).
 
+**Важно:** при каждом ребуте/перепрошивке FC usbipd-сессия отваливается —
+переподключать: `./tools/attach_usb.sh` (или `usbipd.exe attach --wsl --busid <X-Y>`
+самостоятельно). Скрипт покрывает оба устройства (FC 1-2, пульт 1-7).
+
 Проверить:
 
 ```bash
@@ -50,6 +54,11 @@ cmake --build build-fw             # -> build-fw/blimp_fc.bin
 ```bash
 python3 tools/bench.py listen /dev/ttyACM0 --s 5   # сырые байты / MAVLink / CRSF
 ```
+
+Диагностика приёмника на Betaflight: `serialpassthrough` UART1 -> USB
+(готовая команда: `python3 tools/bench.py rx-sniff`). Если на UART1 тишина —
+проблема не в софте: проверить линк/пайку (см. чек-лист в tools/README).
+После passthrough — перезагрузка платы (переткнуть USB).
 
 ## 4. Пульт с backpack (диагностика)
 

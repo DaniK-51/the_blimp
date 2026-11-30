@@ -21,3 +21,6 @@ third_party/
 # Python (tools, генераторы)
 __pycache__/
 .venv/
+
+# Логи стенда (бэкапы конфигов — не коммитим)
+tools/logs/

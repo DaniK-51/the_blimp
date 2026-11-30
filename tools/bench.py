@@ -143,6 +143,41 @@ def first_port():
     return ports[0]
 
 
+def cmd_rx_sniff(args):
+    """Слушает UART приёмника через serialpassthrough Betaflight.
+    Тишина -> проблема не в софте (линк/пайка/питание). После — перезагрузка платы."""
+    port = args.port or first_port()
+    with serial.Serial(port, 115200, timeout=0.2) as s:
+        s.write(b"\r\n")
+        time.sleep(0.2)
+        s.write(b"#\r\n")
+        time.sleep(0.5)
+        s.read(4096)
+        s.write(b"serialpassthrough 0 115200\r\n")  # UART1 -> USB
+        print(f"passthrough UART1 включён, слушаю {args.seconds}с...")
+        time.sleep(0.5)
+        s.read(4096)
+        total = crsf = 0
+        end = time.time() + args.seconds
+        while time.time() < end:
+            try:
+                data = s.read(256)
+            except serial.SerialException as e:
+                print(f"USB отвалился: {e}")
+                break
+            total += len(data)
+            crsf += sum(1 for b in data if b == CRSF_SYNC)
+    print(f"байт: {total}, CRSF-sync (0xC8): {crsf}")
+    if total == 0:
+        print("Тишина на UART RX: проблема НЕ в софте. Проверить: линк/биндинг, пайку TX->RX, питание приёмника.")
+    elif crsf:
+        print("Похоже на CRSF-трафик — приёмник жив.")
+    else:
+        print("Байты есть, но не CRSF — смотреть listen.")
+    print("Плата осталась в passthrough — перезагрузить (переткнуть USB).")
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -160,6 +195,10 @@ def main():
     p.add_argument("port", nargs="?", default=None)
     p.add_argument("--baud", type=int, default=115200)
 
+    p = sub.add_parser("rx-sniff", help="сырой UART приёмника (Betaflight serialpassthrough)")
+    p.add_argument("port", nargs="?", default=None)
+    p.add_argument("--s", dest="seconds", type=float, default=8.0, help="секунд")
+
     args = ap.parse_args()
     if args.cmd == "ports":
         return cmd_ports(args)
@@ -170,6 +209,8 @@ def main():
     if args.cmd == "rc":
         print("TODO: будет после реализации CRSF-парсера в прошивке (RC_CHANNELS по MAVLink).")
         return 0
+    if args.cmd == "rx-sniff":
+        return cmd_rx_sniff(args)
     return 1
 
 
