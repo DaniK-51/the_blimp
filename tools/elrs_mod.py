@@ -72,7 +72,15 @@ class Module:
         self.ser = serial.Serial(self.port, 115200, timeout=0.1)
 
     def close(self):
-        self.ser.close()
+        if self.ser:
+            try:
+                # аргумент hangup моста rfmod: завершается по падению DTR
+                self.ser.dtr = False
+                time.sleep(0.3)
+            except Exception:
+                pass
+            self.ser.close()
+            self.ser = None
 
     def __enter__(self):
         return self
