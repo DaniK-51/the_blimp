@@ -78,3 +78,15 @@ Binding phrase хранится в `tools/logs/elrs-bindphrase.txt` (в git не
   отдельная задача (сброс миграции настроек / перепрошивка).
 - Прошивка модуля: либо ELRS Configurator (метод WiFi — через Lua → WiFi
   Connectivity), либо ETX Passthrough (требует CLI пульта).
+
+## Пульт: кастомный EdgeTX с рабочим CLI (2026-11-30) ✅
+
+Официальный EdgeTX 2.12.6 имел три дефекта USB-VCP (root cause: `backlog/edgetx-cli-fix.md`):
+потеря RX-колбэка CLI при bus-reset (регрессия 2.8→2.12), дескрипторы USB для Windows
+(апстрим #8082), битый TX-ринг CDC (апстрим #8148). Собрана кастомная прошивка
+`edgetx-tx12mk2-cli.bin` (патч: `/home/daniyar/edgetx-build/edgetx-cli-fix.patch`).
+
+Проверено на железе: CLI жив, **переживает usbipd bus-reset**, мост `rfmod` больше
+не залипает (hangup через DTR работает). Известная мелочь: bridge-режим `rfmod 0`
+молчит на порту модуля (гипотеза — polarity/конфиг порта в modulePortInitSerial,
+`ETX_Pol_Normal`); не блокер — модуль работает,телеметрия через него идёт.

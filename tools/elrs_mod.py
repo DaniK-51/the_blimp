@@ -52,7 +52,8 @@ def engage_bridge(ser, baud=3750000):
     требуется физическое переподключение USB-кабеля пульта.
     """
     ser.reset_input_buffer()
-    ser.write(b"serialpassthrough rfmod 0 hangup\r\n")
+    # бод — явным аргументом (надёжнее переключения на лету)
+    ser.write(f"serialpassthrough rfmod 0 {baud} hangup\r\n".encode())
     time.sleep(0.6)
     ser.read(4096)  # эхо/баннер
     ser.baudrate = baud
