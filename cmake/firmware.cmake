@@ -39,6 +39,7 @@ add_executable(blimp_fc
     src/main.cpp
     src/board/board_mamba_f722_app.cpp
     src/board/stm32f7xx_it.c
+    src/drivers/uart_stm32.cpp
     ${DEVICE_DIR}/Source/Templates/system_stm32f7xx.c
     ${DEVICE_DIR}/Source/Templates/gcc/startup_stm32f722xx.s
     ${HAL_SOURCES}
@@ -59,10 +60,13 @@ target_include_directories(blimp_fc PRIVATE
 )
 
 target_compile_options(blimp_core PRIVATE
-    -ffunction-sections -fdata-sections -fno-exceptions -fno-rtti
+    -ffunction-sections -fdata-sections
+    "$<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions;-fno-rtti>"
 )
 target_compile_options(blimp_fc PRIVATE
-    -ffunction-sections -fdata-sections -fno-exceptions -fno-rtti -Wall
+    -ffunction-sections -fdata-sections
+    "$<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions;-fno-rtti>"
+    -Wall
 )
 
 target_link_options(blimp_fc PRIVATE

@@ -92,6 +92,62 @@
 #define BLIMP_CRSF_UART_AF GPIO_AF7_USART1
 #endif
 
+/* ============ UART: радиолинк ELRS (MAVLink-режим) ============ */
+// ELRS в MAVLink-режиме (вариант Б): UART FC ↔ RX фиксированно 460800 8N1,
+// чистый MAVLink-поток. Вход: RC_CHANNELS_OVERRIDE (ручки, 100 Гц) и
+// RADIO_STATUS (flow control/качество, 100 Гц); выход: телеметрия.
+// Подробности: docs/protocol.md, docs/adr/0003, backlog/research-elrs-mavlink-compat.md.
+
+#ifndef BLIMP_RADIO_UART
+#define BLIMP_RADIO_UART USART1
+#endif
+#ifndef BLIMP_RADIO_UART_BAUD
+#define BLIMP_RADIO_UART_BAUD 460800U   // фиксировано прошивкой ELRS в MAVLink-режиме!
+#endif
+#ifndef BLIMP_RADIO_UART_TX_PORT
+#define BLIMP_RADIO_UART_TX_PORT GPIOA
+#endif
+#ifndef BLIMP_RADIO_UART_TX_PIN
+#define BLIMP_RADIO_UART_TX_PIN GPIO_PIN_9
+#endif
+#ifndef BLIMP_RADIO_UART_RX_PORT
+#define BLIMP_RADIO_UART_RX_PORT GPIOA
+#endif
+#ifndef BLIMP_RADIO_UART_RX_PIN
+#define BLIMP_RADIO_UART_RX_PIN GPIO_PIN_10
+#endif
+#ifndef BLIMP_RADIO_UART_AF
+#define BLIMP_RADIO_UART_AF GPIO_AF7_USART1
+#endif
+
+/* ==================== Телеметрия: периоды и flow control ==================== */
+// Периоды исходящей телеметрии (рейт-планировщик link). Частоты — минимально
+// достаточные: пропускная способность ELRS-MAVLink мала (~0.6–2.4 кБ/с).
+
+#ifndef BLIMP_HEARTBEAT_PERIOD_MS
+#define BLIMP_HEARTBEAT_PERIOD_MS 1000U
+#endif
+#ifndef BLIMP_SYS_STATUS_PERIOD_MS
+#define BLIMP_SYS_STATUS_PERIOD_MS 1000U
+#endif
+#ifndef BLIMP_LOCAL_POSITION_PERIOD_MS
+#define BLIMP_LOCAL_POSITION_PERIOD_MS 100U
+#endif
+#ifndef BLIMP_UWB_STATUS_PERIOD_MS
+#define BLIMP_UWB_STATUS_PERIOD_MS 100U
+#endif
+
+// Flow control по RADIO_STATUS.txbuf (свободный % TX-буфера приёмника):
+// отправка ставится на паузу ниже BLIMP_TXBUF_PAUSE_PCT и возобновляется от
+// BLIMP_TXBUF_RESUME_PCT (гистерезис).
+
+#ifndef BLIMP_TXBUF_PAUSE_PCT
+#define BLIMP_TXBUF_PAUSE_PCT 50U
+#endif
+#ifndef BLIMP_TXBUF_RESUME_PCT
+#define BLIMP_TXBUF_RESUME_PCT 90U
+#endif
+
 /* ==================== SPI: IMU ==================== */
 // TODO: пины/SPI — заглушки. Тип IMU определяет драйвер.
 

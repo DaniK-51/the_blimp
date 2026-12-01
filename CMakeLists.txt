@@ -11,10 +11,12 @@ add_library(blimp_core STATIC
     src/core/control/control.cpp
     src/core/estimator/estimator.cpp
     src/core/failsafe/failsafe.cpp
+    src/core/mavlink/link.cpp
     src/core/mixer/mixer.cpp
     src/core/rc/crsf.cpp
 )
 target_include_directories(blimp_core PUBLIC src)
+target_link_libraries(blimp_core PUBLIC mavlink_c)
 target_compile_options(blimp_core PRIVATE -Wall)
 
 # MAVLink C-диалект (сгенерированный из dialects/blimp.xml) — общий для

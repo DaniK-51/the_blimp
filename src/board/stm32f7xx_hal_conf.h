@@ -16,6 +16,10 @@ extern "C" {
 #define LSE_VALUE    32768U
 #define EXTERNAL_CLOCK_VALUE 12288000U
 
+/* --- Таймауты запуска генераторов --- */
+#define HSE_STARTUP_TIMEOUT      100U    /* мс */
+#define LSE_STARTUP_TIMEOUT      5000U   /* мс */
+
 /* --- Параметры системы --- */
 #define VDD_VALUE                    3300U    /* мВ */
 #define TICK_INT_PRIORITY            0x0FU
@@ -105,6 +109,9 @@ extern "C" {
 
 #ifdef USE_FULL_ASSERT
 void assert_failed(uint8_t *file, uint32_t line);
+#define assert_param(expr) ((expr) ? (void)0U : assert_failed((uint8_t *)__FILE__, __LINE__))
+#else
+#define assert_param(expr) ((void)0U)
 #endif
 
 #ifdef __cplusplus

@@ -41,6 +41,9 @@
 | `BLIMP_LOOP_HZ` | частота суперцикла |
 | `BLIMP_ESP_UART_*` | UART-мост ESP (UWB), включая пины и AF |
 | `BLIMP_CRSF_UART_*` | UART для CRSF/ELRS |
+| `BLIMP_RADIO_UART_*` | UART радиолинка ELRS в MAVLink-режиме (460800 8N1), пины и AF |
+| `BLIMP_HEARTBEAT_PERIOD_MS`, `BLIMP_SYS_STATUS_PERIOD_MS`, `BLIMP_LOCAL_POSITION_PERIOD_MS`, `BLIMP_UWB_STATUS_PERIOD_MS` | периоды исходящей телеметрии (рейт-планировщик link) |
+| `BLIMP_TXBUF_PAUSE_PCT`, `BLIMP_TXBUF_RESUME_PCT` | flow control по `RADIO_STATUS.txbuf` |
 | `BLIMP_IMU_SPI_*` | SPI и пины IMU |
 | `BLIMP_DSHOT_*` | таймер/пины моторов, DShot300/600 |
 | `BLIMP_BATT_ADC_*`, `BLIMP_BATT_*_MV` | ADC батареи, делитель, пороги |
