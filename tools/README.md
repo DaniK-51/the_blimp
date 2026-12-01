@@ -86,6 +86,27 @@ Backpack **не входит** в архитектуру полёта (ADR-0003)
 (`ExpressLRS TX Backpack XXXXXX`, пароль `expresslrs`) и шлёт MAVLink на UDP 14550.
 Подключить можно позже для сквозной проверки «пульт → приёмник → FC».
 
+## 6. Сеть ESP-точек — `tools/fleet/`
+
+Единый инструмент управления сетью ESP32-S3 (DroneBridge for ESP32): одна
+команда — состояние, прошивка, настройка, отладка узлов. Подробности и
+результаты исследования DroneBridge — `../backlog/fleet-tool.md`.
+
+```bash
+python3 tools/fleet doctor                      # usbipd/порты, живые/мёртвые, рекомендации
+python3 tools/fleet discover --all              # чип/MAC/настройки NVS каждого узла
+python3 tools/fleet flash <node|--all>          # erase + write_flash (чип определяется сам)
+python3 tools/fleet provision --all             # настройки без веб-морды (NVS-образ, секрет из tools/logs/espnow-secret.txt)
+python3 tools/fleet monitor <node>              # трафик: MAVLink/CRSF, LQ/RSSI
+python3 tools/fleet link-test --a P1 --b P2     # тест эфира туда-сюда, pass/fail
+python3 tools/fleet cmd <node> raw <hex|текст>  # сырой вывод для отладки
+```
+
+Узлы именуются через реестр `tools/fleet/nodes.csv` (name,port,busid) либо
+прямо путём порта. Тесты: `python3 -m unittest discover -s tools/fleet/tests`.
+Порты открываются только после изолированной проверки (защита от зомби-портов
+usbipd) — не отключайте это правило.
+
 ## Техника безопасности стенда
 
 - Моторы: на стенде без пропеллеров; в прошивке bench-режима арминг отключён.
