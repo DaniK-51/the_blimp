@@ -3,8 +3,9 @@
 Урок tools/radio.py: порт, оставшийся после отвала usbipd, при open() уводит
 процесс в D-state (неубиваемый). Правила:
   - любой open() порта — только после probe_port() в изолированном процессе;
-  - subprocess-обёртка НЕ ждёт вечно: по таймауту процесс бросается (kill
-    отправляется, но не ожидается — D-state не умирает), родитель идёт дальше.
+  - subprocess-обёртка НЕ ждёт вечно: по таймауту процесс киллится и
+    забирается с коротким таймаутом (D-state просто таймаутится), родитель
+    идёт дальше.
 
 Зависимости: только pyserial (импортируется лениво, не нужен юнит-тестам).
 """
@@ -17,6 +18,8 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
+
+from nodes import is_network_port
 
 FLEET_DIR = Path(__file__).resolve().parent
 PROBE_SCRIPT = FLEET_DIR / "probe_port.py"
@@ -49,7 +52,8 @@ def run(cmd: list[str], timeout: float = 30.0, input_bytes: bytes | None = None,
     """Запуск подпроцесса с жёстким таймаутом.
 
     В отличие от subprocess.run(), по истечении таймаута НЕ ожидаем завершения
-    (процесс в D-state не умирает) — просто бросаем его и рапортуем timed_out.
+    (процесс в D-state не умирает) — убиваем, коротко (0.5 с) пробуем забрать
+    и всё равно рапортуем timed_out, даже если процесс завис намертво.
     """
     result = RunResult(cmd=[str(c) for c in cmd])
     try:
@@ -101,12 +105,22 @@ def run(cmd: list[str], timeout: float = 30.0, input_bytes: bytes | None = None,
             proc.kill()  # для обычных процессов убьётся; D-state просто бросаем
         except Exception:  # noqa: BLE001
             pass
+        try:
+            proc.wait(timeout=0.5)  # забрать убитое; D-state тут просто таймаутится
+        except Exception:  # noqa: BLE001 — не ждём дольше, родитель идёт дальше
+            pass
     else:
         result.returncode = proc.returncode
     for t in threads:
         t.join(timeout=1.0)
     result.stdout = b"".join(out_chunks).decode(errors="replace")
     result.stderr = b"".join(err_chunks).decode(errors="replace")
+    for stream in (proc.stdout, proc.stderr, proc.stdin):
+        if stream is not None:
+            try:
+                stream.close()
+            except Exception:  # noqa: BLE001 — процесс мог умереть
+                pass
     return result
 
 
@@ -150,6 +164,7 @@ def probe_port(port: str, timeout: float = 10.0) -> PortProbe:
 
     Если probe завис (таймаут) — это зомби-порт: НЕ открывать его в основном
     процессе, рекомендовать usbipd detach/attach или перетыкание USB.
+    Для serial-over-IP URL проверяется TCP-соединение с шлюзом.
     """
     result = run([sys.executable, str(PROBE_SCRIPT), port], timeout=timeout)
     if result.timed_out:
@@ -164,12 +179,21 @@ def open_serial(port: str, baud: int = 57600, timeout: float = 0.2):
     """Открыть serial-порт (ПОСЛЕ probe_port()!).
 
     DTR/RTS не поднимаются до/при открытии — чтобы не дёргать автосброс ESP32.
-    Возвращает объект serial.Serial.
+    Порт — локальный (/dev/ttyACM0) либо serial-over-IP URL (rfc2217://...,
+    socket://...). Возвращает объект serial.Serial.
     """
     try:
         import serial
     except ImportError:
         raise RuntimeError("Нужен pyserial: pip install pyserial") from None
+    if is_network_port(port):
+        ser = serial.serial_for_url(port, baudrate=baud, timeout=timeout)
+        try:
+            ser.dtr = False
+            ser.rts = False
+        except Exception:  # noqa: BLE001 — не все шлюзы поддерживают control lines
+            pass
+        return ser
     ser = serial.Serial()
     ser.port = port
     ser.baudrate = baud
@@ -178,3 +202,17 @@ def open_serial(port: str, baud: int = 57600, timeout: float = 0.2):
     ser.rts = False
     ser.open()
     return ser
+
+
+def open_checked(port: str, baud: int = 57600, probe_timeout: float = 10.0):
+    """Открыть порт ТОЛЬКО после безопасной проверки (защита от зомби).
+
+    Общее правило CLI и веб-слоя: сначала probe_port() в изолированном
+    процессе, затем open_serial().
+    """
+    probe = probe_port(port, timeout=probe_timeout)
+    if probe.zombie:
+        raise RuntimeError(f"{port}: {probe.detail}")
+    if not probe.alive:
+        raise RuntimeError(f"{port}: порт не открывается ({probe.detail})")
+    return open_serial(port, baud=baud)

@@ -3,11 +3,15 @@
 Подкоманды:
   doctor     состояние usbipd/портов + рекомендации
   discover   опрос узлов: чип/MAC, настройки NVS, HTTP-инфо
-  flash      полная прошивка узла (erase + write по адресам релиза)
+  flash      полная прошивка узла (erase + write по адресам релиза;
+             serial/USB, serial-over-IP или HTTP OTA — узел уже в сети)
+  ota        OTA-обновление прошивки по сети без USB (настройки сохраняются)
+  reboot     удалённая перезагрузка узла через его HTTP API (без USB)
   provision  применить настройки без веб-морды (NVS-образ / HTTP)
   monitor    снять трафик узла: MAVLink + CRSF статистика, LQ
   link-test  тест эфира между двумя узлами (кадры туда-сюда, задержки)
   cmd        сырой вывод в узел (hex или текст) для отладки
+  web        веб-интерфейс управления сетью (дашборд/узел/монитор/линк/консоль)
 
 Запуск: python3 tools/fleet <подкоманда> [--help]
 """
@@ -21,14 +25,14 @@ from pathlib import Path
 import db_params
 import doctor as doctor_mod
 import discover as discover_mod
-import flasher
 import linktest
 import monitor as monitor_mod
 import nodes as nodes_mod
 import provision as provision_mod
 import rawcmd
+import remote
 from esptool_client import Esptool, EsptoolError
-from safeio import list_serial_ports, open_serial, probe_port
+from safeio import list_serial_ports, open_checked as _open_checked  # noqa: F401
 
 DEFAULT_BAUD = 57600  # baud прошивки DroneBridge по умолчанию (и наш)
 
@@ -68,14 +72,48 @@ def _resolve_targets(args) -> list[tuple[str, str]]:
     return [(name, nodes_mod.resolve_node(name, registry)) for name in names]
 
 
-def _open_checked(port: str, baud: int):
-    """Открыть порт ТОЛЬКО после безопасной проверки (защита от зомби)."""
-    probe = probe_port(port, timeout=10.0)
-    if probe.zombie:
-        raise RuntimeError(f"{port}: {probe.detail}")
-    if not probe.alive:
-        raise RuntimeError(f"{port}: порт не открывается ({probe.detail})")
-    return open_serial(port, baud=baud)
+def _resolve_defs(args) -> list[nodes_mod.NodeDef]:
+    """Узлы из аргументов: --all либо список имён/портов/адресов.
+
+    В отличие от _resolve_targets, возвращает полные описания (serial-порт
+    и/или host HTTP API) — для сетевых операций (reboot/ota/flash).
+    """
+    registry = nodes_mod.load_registry(args.nodes_file)
+    if getattr(args, "all", False):
+        defs = nodes_mod.all_nodes(registry)
+        if defs:
+            return defs
+        ports = [p.device for p in list_serial_ports()
+                 if p.device.startswith(("/dev/ttyACM", "/dev/ttyUSB"))]
+        if not ports:
+            raise nodes_mod.NodeError("--all: нет ни узлов в реестре, ни serial-портов")
+        return [nodes_mod.NodeDef(name=p, port=p) for p in ports]
+    names = getattr(args, "nodes", None) or ([args.node] if getattr(args, "node", None) else [])
+    if not names:
+        raise nodes_mod.NodeError("укажите узел (имя/порт/адрес) или --all")
+    return [nodes_mod.resolve_target(name, registry) for name in names]
+
+
+def _progress_printer():
+    """Колбэк on_progress(доля, стадия) -> строки статуса в stdout.
+
+    Строка печатается при смене стадии и каждые ~5% — не засоряя вывод.
+    """
+    state = {"stage": "", "pct": -5}
+
+    def cb(fraction: float, stage: str) -> None:
+        pct = max(0, min(100, int(fraction * 100)))
+        if stage != state["stage"] or pct >= state["pct"] + 5 or pct >= 100:
+            state["stage"] = stage
+            state["pct"] = pct
+            print(f"  [{stage}] {pct}%")
+
+    return cb
+
+
+def _log_printer():
+    """Колбэк on_log(строка) -> строки статуса в stdout (по мере появления)."""
+    return lambda line: print("  " + line)
 
 
 # ---------------------------------------------------------------- doctor
@@ -111,42 +149,115 @@ def cmd_discover(args) -> int:
 
 def cmd_flash(args) -> int:
     try:
-        targets = _resolve_targets(args)
+        defs = _resolve_defs(args)
     except nodes_mod.NodeError as e:
         return _fail(str(e))
     esptool = _make_esptool(args)
     failed = 0
-    for name, port in targets:
-        print(f"== прошивка {name} ({port}) ==")
+    for node in defs:
+        print(f"== прошивка {node.name} ({node.port or node.host}) ==")
         try:
-            result = flasher.flash_node(port, fw=args.fw, variant=args.variant,
-                                        esptool=esptool,
-                                        release_root=Path(args.release_root) if args.release_root else None,
-                                        erase=not args.no_erase)
-        except (EsptoolError, OSError) as e:
+            result = remote.flash_node(
+                node, fw=args.fw, variant=args.variant, via=args.via,
+                erase=not args.no_erase, esptool=esptool,
+                release_root=Path(args.release_root) if args.release_root else None,
+                host=args.http, timeout=args.timeout, wait=not args.no_wait,
+                down_timeout=args.down_timeout, up_timeout=args.up_timeout,
+                on_log=_log_printer(), on_progress=_progress_printer())
+        except (EsptoolError, OSError, remote.RemoteError) as e:
             print(f"  ошибка: {e}")
             failed += 1
             continue
-        for line in result.log:
-            print("  " + line)
         if not result.ok:
             failed += 1
             continue
         if args.provision:
-            # одна команда: после прошивки применить настройки по умолчанию
-            try:
-                secret = db_params.load_secret()
-            except (OSError, db_params.ParamError) as e:
-                print(f"  ошибка секрета: {e}")
-                failed += 1
-                continue
-            settings = db_params.fleet_defaults(secret)
-            prov = provision_mod.provision_nvs(port, settings, esptool=esptool)
-            for line in prov.log:
-                print("  " + line)
-            print(f"  provision: {'ok' if prov.ok else 'FAIL'}")
-            if not prov.ok:
-                failed += 1
+            if result.method == "serial" and node.port:
+                # одна команда: после прошивки применить настройки по умолчанию
+                try:
+                    secret = db_params.load_secret()
+                except (OSError, db_params.ParamError) as e:
+                    print(f"  ошибка секрета: {e}")
+                    failed += 1
+                    continue
+                settings = db_params.fleet_defaults(secret)
+                prov = provision_mod.provision_nvs(node.port, settings, esptool=esptool)
+                for line in prov.log:
+                    print("  " + line)
+                print(f"  provision: {'ok' if prov.ok else 'FAIL'}")
+                if not prov.ok:
+                    failed += 1
+            else:
+                print("  provision: пропущено (HTTP OTA настройки не трогает)")
+        print()
+    return 1 if failed else 0
+
+
+# ---------------------------------------------------------------- ota
+
+
+def cmd_ota(args) -> int:
+    try:
+        defs = _resolve_defs(args)
+    except nodes_mod.NodeError as e:
+        return _fail(str(e))
+    esptool = _make_esptool(args)
+    failed = 0
+    for node in defs:
+        print(f"== ota {node.name} ({node.port or node.host}) ==")
+        try:
+            result = remote.ota_node(
+                node, fw=args.fw, variant=args.variant, via=args.via,
+                esptool=esptool,
+                release_root=Path(args.release_root) if args.release_root else None,
+                host=args.http, timeout=args.timeout, wait=not args.no_wait,
+                down_timeout=args.down_timeout, up_timeout=args.up_timeout,
+                on_log=_log_printer(), on_progress=_progress_printer())
+        except (EsptoolError, OSError, remote.RemoteError) as e:
+            print(f"  ошибка: {e}")
+            failed += 1
+            continue
+        detail = f"  итог: {'ok' if result.ok else 'FAIL'}"
+        if result.ok:
+            detail += f", транспорт: {result.method}"
+            if result.bytes_sent:
+                detail += f", отправлено {result.bytes_sent} байт"
+            if result.version_after:
+                detail += f", версия: {result.version_before or '?'} -> {result.version_after}"
+            if not result.verified and not args.no_wait:
+                detail += " (перезагрузка не подтверждена)"
+        print(detail)
+        if not result.ok:
+            failed += 1
+        print()
+    return 1 if failed else 0
+
+
+# ---------------------------------------------------------------- reboot
+
+
+def cmd_reboot(args) -> int:
+    try:
+        defs = _resolve_defs(args)
+    except nodes_mod.NodeError as e:
+        return _fail(str(e))
+    failed = 0
+    for node in defs:
+        host = args.http or node.host
+        print(f"== reboot {node.name} ({host or node.port or '?'}) ==")
+        if not host:
+            print("  ошибка: адрес HTTP API неизвестен — перезагрузка по HTTP "
+                  "работает, когда узел в Wi-Fi режиме; задайте host в nodes.csv "
+                  "или укажите --http HOST")
+            failed += 1
+            print()
+            continue
+        result = remote.reboot_node(
+            host, timeout=args.timeout, wait=args.wait,
+            down_timeout=args.down_timeout, up_timeout=args.up_timeout,
+            on_log=_log_printer(), on_progress=_progress_printer())
+        if not result.ok or (args.wait and not result.verified):
+            failed += 1
         print()
     return 1 if failed else 0
 
@@ -304,6 +415,42 @@ def cmd_cmd(args) -> int:
     return 0 if response else 1
 
 
+# ---------------------------------------------------------------- web
+
+
+# USB-VID'ы наших ESP-узлов (CH343 и встроенный USB Espressif; см. doctor)
+FLEET_USB_VIDS = (0x1A86, 0x303A)
+
+
+def _has_fleet_hardware(nodes_file: str | None = None) -> bool:
+    """Есть ли узлы сети: реестр nodes.csv либо USB-порты наших ESP-точек.
+
+    Посторонние устройства (пульт RadioMaster и т.п.) — не узлы сети,
+    для веб-интерфейса это «железа нет» (включается демо-режим).
+    """
+    if nodes_mod.load_registry(nodes_file):
+        return True
+    return any(p.vid in FLEET_USB_VIDS for p in list_serial_ports())
+
+
+def cmd_web(args) -> int:
+    """Веб-интерфейс: тот же бэкенд (ядро), что и CLI, поверх HTTP."""
+    from web import backend as web_backend  # лениво: web.backend импортирует cli
+    from web import server as web_server
+
+    demo = args.demo or (not args.real and not _has_fleet_hardware(args.nodes_file))
+    if demo and not args.demo:
+        print("узлов сети не найдено — включён демо-режим (--real — принудительно реальные узлы)")
+    if demo:
+        backend = web_backend.DemoBackend()
+    else:
+        backend = web_backend.RealBackend(
+            esptool_binary=args.esptool,
+            release_root=Path(args.release_root) if args.release_root else None,
+            nodes_file=args.nodes_file, baud=args.baud)
+    return web_server.run_server(args.host, args.port, backend)
+
+
 # ---------------------------------------------------------------- argparse
 
 
@@ -334,17 +481,68 @@ def build_parser() -> argparse.ArgumentParser:
                    metavar="HOST", help="допросить HTTP API узла (Wi-Fi режим)")
     p.set_defaults(func=cmd_discover)
 
-    p = sub.add_parser("flash", help="полная прошивка узла: erase + write_flash (чип определяется сам)")
-    p.add_argument("node", nargs="?", help="узел (имя/порт)")
+    p = sub.add_parser("flash", help="полная прошивка узла: erase + write_flash (чип определяется сам; serial, serial-over-IP или HTTP OTA)")
+    p.add_argument("node", nargs="?", help="узел (имя/порт/адрес)")
     p.add_argument("--all", action="store_true", help="все узлы реестра/порты")
     p.add_argument("--fw", default="dronebridge",
                    help="'dronebridge' (релиз) или путь к каталогу с бинарями")
     p.add_argument("--variant", default=None,
                    help="вариант релиза (по умолчанию — имя чипа, напр. esp32s3)")
     p.add_argument("--no-erase", action="store_true", help="не стирать flash перед записью")
+    p.add_argument("--via", choices=("auto", "serial", "http"), default="auto",
+                   help="транспорт: auto (по возможностям узла), serial (USB/UART или "
+                        "serial-over-IP), http (OTA узла в сети)")
+    p.add_argument("--http", default=None, metavar="HOST",
+                   help="адрес HTTP API узла (иначе — host из реестра)")
+    p.add_argument("--timeout", type=float, default=300.0,
+                   help="таймаут HTTP OTA-загрузки, с")
+    p.add_argument("--no-wait", action="store_true",
+                   help="не ждать перезагрузки узла после HTTP OTA")
+    p.add_argument("--down-timeout", type=float, default=15.0,
+                   help="сколько ждать «узел ушёл на перезагрузку», с")
+    p.add_argument("--up-timeout", type=float, default=30.0,
+                   help="сколько ждать возвращения узла после перезагрузки, с")
     p.add_argument("--provision", action="store_true",
                    help="после прошивки сразу применить настройки по умолчанию (одна команда для новой точки)")
     p.set_defaults(func=cmd_flash)
+
+    p = sub.add_parser("ota", help="OTA-обновление прошивки узла по сети без USB (настройки сохраняются)")
+    p.add_argument("node", nargs="?", help="узел (имя/порт/адрес)")
+    p.add_argument("--all", action="store_true", help="все узлы реестра/порты")
+    p.add_argument("--fw", default="dronebridge",
+                   help="'dronebridge' (релиз), путь к app-образу .bin или каталогу с бинарями")
+    p.add_argument("--variant", default=None,
+                   help="вариант релиза (по умолчанию — имя чипа)")
+    p.add_argument("--via", choices=("auto", "serial", "http"), default="auto",
+                   help="транспорт: auto, serial (serial-over-IP/USB без стирания) или http (OTA)")
+    p.add_argument("--http", default=None, metavar="HOST",
+                   help="адрес HTTP API узла (иначе — host из реестра)")
+    p.add_argument("--timeout", type=float, default=300.0,
+                   help="таймаут HTTP OTA-загрузки, с")
+    p.add_argument("--no-wait", action="store_true",
+                   help="не ждать перезагрузки узла после обновления")
+    p.add_argument("--down-timeout", type=float, default=15.0,
+                   help="сколько ждать «узел ушёл на перезагрузку», с")
+    p.add_argument("--up-timeout", type=float, default=30.0,
+                   help="сколько ждать возвращения узла после перезагрузки, с")
+    p.set_defaults(func=cmd_ota)
+
+    p = sub.add_parser("reboot", help="удалённая перезагрузка узла через его HTTP API (без USB)")
+    p.add_argument("node", nargs="?", help="узел (имя/адрес)")
+    p.add_argument("--all", action="store_true", help="все узлы реестра")
+    p.add_argument("--http", default=None, metavar="HOST",
+                   help="адрес HTTP API узла (иначе — host из реестра)")
+    p.add_argument("--timeout", type=float, default=5.0,
+                   help="таймаут HTTP-запроса, с")
+    p.add_argument("--wait", dest="wait", action="store_true", default=True,
+                   help="дождаться перезагрузки (узел пропал и вернулся)")
+    p.add_argument("--no-wait", dest="wait", action="store_false",
+                   help="не ждать перезагрузки")
+    p.add_argument("--down-timeout", type=float, default=15.0,
+                   help="сколько ждать «узел ушёл на перезагрузку», с")
+    p.add_argument("--up-timeout", type=float, default=30.0,
+                   help="сколько ждать возвращения узла после перезагрузки, с")
+    p.set_defaults(func=cmd_reboot)
 
     p = sub.add_parser("provision", help="применить настройки без веб-морды (NVS-образ или HTTP)")
     p.add_argument("node", nargs="?", help="узел (имя/порт)")
@@ -384,6 +582,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--hex", action="store_true", help="трактовать данные как hex")
     p.add_argument("--wait", type=float, default=2.0, help="ждать ответ, с")
     p.set_defaults(func=cmd_cmd)
+
+    p = sub.add_parser("web", help="веб-интерфейс управления сетью (локальный HTTP-сервер)")
+    p.add_argument("--host", default="127.0.0.1",
+                   help="адрес сервера (по умолчанию 127.0.0.1)")
+    p.add_argument("--port", type=int, default=8080,
+                   help="порт сервера (по умолчанию 8080)")
+    p.add_argument("--demo", action="store_true",
+                   help="демо-данные без железа (синтетические узлы/трафик)")
+    p.add_argument("--real", action="store_true",
+                   help="реальные узлы, даже если serial-портов нет")
+    p.set_defaults(func=cmd_web)
 
     return ap
 

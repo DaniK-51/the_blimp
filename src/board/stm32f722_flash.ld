@@ -109,6 +109,16 @@ SECTIONS
     __bss_end__ = _ebss;
   } >RAM
 
+  /* Данные, переживающие программный сброс (не обнуляются startup-кодом):
+   * магия входа в ROM-bootloader (src/board/board_mamba_f722_app.cpp). */
+  .noinit (NOLOAD) :
+  {
+    . = ALIGN(4);
+    *(.noinit)
+    *(.noinit*)
+    . = ALIGN(4);
+  } >RAM
+
   ._user_heap_stack :
   {
     . = ALIGN(8);

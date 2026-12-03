@@ -13,6 +13,20 @@ extern "C" void Error_Handler(void);
 
 namespace {
 
+// Магия «после сброса — в ROM-bootloader (USB DFU)». Живёт в .noinit
+// (см. stm32f722_flash.ld): не обнуляется startup-кодом и переживает
+// NVIC_SystemReset. Два слова с инверсией — от случайного совпадения
+// в RAM после включения питания.
+__attribute__((section(".noinit"))) volatile uint32_t g_boot_magic_a;
+__attribute__((section(".noinit"))) volatile uint32_t g_boot_magic_b;
+
+constexpr uint32_t kBootMagicA = 0x424C4944UL;  // "BLID"
+constexpr uint32_t kBootMagicB = ~kBootMagicA;
+
+// Системная память STM32F722 (ROM-bootloader, AN2606): вектор стека и
+// вектор сброса. Как в Betaflight system_stm32f7xx.c для F7.
+constexpr uint32_t kSysMemBase = 0x1FF00000UL;
+
 // Тактирование порта GPIO (по конфигурационным макросам порта).
 void gpio_clock_enable(GPIO_TypeDef *port)
 {
@@ -69,6 +83,7 @@ uint32_t apb_prescaler(uint32_t sysclk_hz, uint32_t max_hz)
 
 // Тактирование ядра: BLIMP_HSE_HZ (кварц) -> PLL -> BLIMP_SYSCLK_HZ.
 // PLL: VCO-вход 1 МГц (M = HSE/1МГц), P = 2; N подбирается под BLIMP_SYSCLK_HZ.
+// PLLQ = 9 -> ровно 48 МГц для USB OTG FS (нужно USB CDC).
 // Значения — из blimp_config.h; при недостижимой частоте — Error_Handler.
 void system_clock_config()
 {
@@ -89,7 +104,7 @@ void system_clock_config()
     osc.PLL.PLLM = pllm;
     osc.PLL.PLLN = plln;
     osc.PLL.PLLP = RCC_PLLP_DIV2;
-    osc.PLL.PLLQ = 9;  // 48 МГц для USB (не используется)
+    osc.PLL.PLLQ = 9;  // 48 МГц для USB OTG FS (USB CDC)
     if (HAL_RCC_OscConfig(&osc) != HAL_OK) {
         Error_Handler();
     }
@@ -119,12 +134,51 @@ void system_clock_config()
     }
 }
 
+// Мигание LED0 (PC15, по Betaflight MAMBAF722_2022B) в Error_Handler:
+// вечный цикл оставляем только когда ничего больше не работает, но хотя бы
+// видимо, что МК жив и где-то упал (см. tools/bench.py / осциллограф/глаза).
+void error_led_init()
+{
+    gpio_clock_enable(GPIOC);
+    GPIO_InitTypeDef gpio = {};
+    gpio.Pin = GPIO_PIN_15;
+    gpio.Mode = GPIO_MODE_OUTPUT_PP;
+    gpio.Pull = GPIO_NOPULL;
+    gpio.Speed = GPIO_SPEED_FREQ_LOW;
+    HAL_GPIO_Init(GPIOC, &gpio);
+}
+
+// Переход в ROM-bootloader (USB DFU): MSP из вектора стека системной памяти,
+// прыжок на вектор сброса. Вызывается на «чистом» МК (только после сброса,
+// до инициализации периферии).
+[[noreturn]] void jump_to_system_bootloader()
+{
+    __disable_irq();
+    SysTick->CTRL = 0;
+    SysTick->LOAD = 0;
+    SysTick->VAL = 0;
+
+    const uint32_t sp = *reinterpret_cast<const uint32_t *>(kSysMemBase);
+    const uint32_t rv = *reinterpret_cast<const uint32_t *>(kSysMemBase + 4U);
+    __set_MSP(sp);
+    reinterpret_cast<void (*)()>(rv)();
+    while (true) {
+    }
+}
+
 }  // namespace
 
 namespace blimp::board {
 
 void init()
 {
+    // Отложенный вход в DFU (запрошен до прошлого сброса): прыгаем до HAL_Init.
+    if (g_boot_magic_a == kBootMagicA && g_boot_magic_b == kBootMagicB) {
+        g_boot_magic_a = 0;
+        g_boot_magic_b = 0;
+        jump_to_system_bootloader();
+    }
+
     HAL_Init();
     system_clock_config();
 
@@ -136,8 +190,28 @@ void init()
                    BLIMP_ESP_UART_RX_PORT, BLIMP_ESP_UART_RX_PIN,
                    BLIMP_ESP_UART_AF);
 
+    // USB OTG FS: DM/DP в AF (такты и периферия — в драйвере usb_cdc_stm32).
+    uart_pins_init(BLIMP_USB_DM_PORT, BLIMP_USB_DM_PIN, BLIMP_USB_DP_PORT,
+                   BLIMP_USB_DP_PIN, BLIMP_USB_AF);
+
     // TODO: включить тактирование и сконфигурировать пины по blimp_config.h:
     //   BLIMP_IMU_SPI_* (IMU), BLIMP_DSHOT_* (моторы), BLIMP_BATT_ADC_* (батарея).
+}
+
+void reboot()
+{
+    __disable_irq();
+    NVIC_SystemReset();
+    while (true) {
+    }
+}
+
+void reboot_to_bootloader()
+{
+    g_boot_magic_a = kBootMagicA;
+    g_boot_magic_b = kBootMagicB;
+    __DSB();
+    reboot();
 }
 
 }  // namespace blimp::board
@@ -147,7 +221,14 @@ extern "C" {
 void Error_Handler()
 {
     __disable_irq();
+    error_led_init();
     while (true) {
+        HAL_GPIO_TogglePin(GPIOC, GPIO_PIN_15);
+        // busy-wait ~100 мс (SysTick может быть не настроен): тактирование
+        // могло упасть — HAL_Delay здесь ненадёжен.
+        for (volatile uint32_t i = 0; i < 100U * 6000U;) {
+            i = i + 1;
+        }
     }
 }
 

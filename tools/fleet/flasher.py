@@ -54,11 +54,27 @@ def _load_images(variant_dir: Path, chip: str) -> tuple[list[str], list[FlashIma
 def flash_node(port: str, fw: str = "dronebridge", variant: str | None = None,
                esptool: Esptool | None = None,
                release_root: Path | None = None,
-               erase: bool = True) -> FlashResult:
-    """Полная прошивка узла. Бросает EsptoolError при фатальных ошибках."""
+               erase: bool = True,
+               on_log=None, on_progress=None) -> FlashResult:
+    """Полная прошивка узла. Бросает EsptoolError при фатальных ошибках.
+
+    on_log — колбэк (строка) для стриминга лога процесса по мере появления
+    (используется веб-слоем); в result.log попадают те же строки.
+    on_progress — колбэк (доля 0..1, стадия) для индикатора прогресса
+    (стадии: identify / erase / write).
+
+    Порт — локальный (/dev/ttyACM0) либо serial-over-IP URL
+    (rfc2217://host:port, socket://host:port): прошивка по сети через
+    шлюз esp_rfc2217_server, USB не нужен.
+    """
     esptool = esptool or Esptool()
 
+    def prog(fraction: float, stage: str) -> None:
+        if on_progress is not None:
+            on_progress(fraction, stage)
+
     chip = esptool.identify(port)
+    prog(0.1, "identify")
     if not chip.chip:
         raise EsptoolError(f"{port}: не удалось определить тип чипа")
 
@@ -73,17 +89,25 @@ def flash_node(port: str, fw: str = "dronebridge", variant: str | None = None,
     files = [resolve_image_file(variant_dir, img.path) for img in images]
 
     result = FlashResult(port=port, chip=chip, variant_dir=variant_dir, images=images)
-    result.log.append(f"чип: {chip.chip_pretty or chip.chip}, вариант: {variant_dir.name}")
+
+    def emit(line: str) -> None:
+        result.log.append(line)
+        if on_log is not None:
+            on_log(line)
+
+    emit(f"чип: {chip.chip_pretty or chip.chip}, вариант: {variant_dir.name}")
     for img, fpath in zip(images, files):
-        result.log.append(f"  {img.addr:#08x}  {fpath.name}")
+        emit(f"  {img.addr:#08x}  {fpath.name}")
 
     if erase:
         er = esptool.erase_flash(port)
-        result.log.append("erase-flash: " + ("ok" if er.ok else f"ошибка: {er.output.strip()[-200:]}"))
+        emit("erase-flash: " + ("ok" if er.ok else f"ошибка: {er.output.strip()[-200:]}"))
         if not er.ok:
             return result
+    prog(0.4, "erase")
 
     wr = esptool.write_flash(port, options, images, files)
-    result.log.append("write-flash: " + ("ok" if wr.ok else f"ошибка: {wr.output.strip()[-200:]}"))
+    prog(1.0, "write")
+    emit("write-flash: " + ("ok" if wr.ok else f"ошибка: {wr.output.strip()[-200:]}"))
     result.ok = wr.ok
     return result

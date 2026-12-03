@@ -21,3 +21,9 @@ void UART5_IRQHandler(void) { blimp_uart_irq(UART5); }
 void USART6_IRQHandler(void) { blimp_uart_irq(USART6); }
 void UART7_IRQHandler(void) { blimp_uart_irq(UART7); }
 void UART8_IRQHandler(void) { blimp_uart_irq(UART8); }
+
+/* USB OTG FS: в драйвер USB CDC (src/drivers/usb_cdc_stm32.cpp). */
+
+extern void blimp_usb_irq(void);
+
+void OTG_FS_IRQHandler(void) { blimp_usb_irq(); }

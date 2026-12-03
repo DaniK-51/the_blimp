@@ -100,6 +100,7 @@ python3 tools/fleet provision --all             # настройки без ве
 python3 tools/fleet monitor <node>              # трафик: MAVLink/CRSF, LQ/RSSI
 python3 tools/fleet link-test --a P1 --b P2     # тест эфира туда-сюда, pass/fail
 python3 tools/fleet cmd <node> raw <hex|текст>  # сырой вывод для отладки
+python3 tools/fleet web --demo                   # веб-интерфейс той же сети: дашборд/узел/монитор/линк-тест/консоль (../backlog/fleet-web.md)
 ```
 
 Узлы именуются через реестр `tools/fleet/nodes.csv` (name,port,busid) либо

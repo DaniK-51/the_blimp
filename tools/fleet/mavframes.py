@@ -17,6 +17,7 @@ Probe-кадр link-test — обычный HEARTBEAT (msgid 0) с «магие�
 
 from __future__ import annotations
 
+import struct
 from dataclasses import dataclass
 
 MAVLINK_V2_MAGIC = 0xFD
@@ -40,6 +41,43 @@ MSG_NAMES = {
 }
 
 PROBE_MAGIC = (0x5A, 0x5B, 0x5C, 0x5D)
+
+# ---------------------------------------------------------------- телеметрия
+
+# msgid -> (имя, struct-формат LE, имена полей) — только нужные нам сообщения
+# (common.xml, порядок полей как на проводе):
+TELEMETRY_SPECS: dict[int, tuple[str, str, tuple[str, ...]]] = {
+    0: ("HEARTBEAT", "<IBBBBB",
+        ("custom_mode", "type", "autopilot", "base_mode",
+         "system_status", "mavlink_version")),
+    30: ("ATTITUDE", "<Iffffff",
+         ("time_boot_ms", "roll", "pitch", "yaw",
+          "rollspeed", "pitchspeed", "yawspeed")),
+    32: ("LOCAL_POSITION_NED", "<Iffffff",
+         ("time_boot_ms", "x", "y", "z", "vx", "vy", "vz")),
+    33: ("GLOBAL_POSITION_INT", "<IiiiihhhH",
+         ("time_boot_ms", "lat", "lon", "alt", "relative_alt",
+          "vx", "vy", "vz", "hdg")),
+    74: ("VFR_HUD", "<ffffhH",
+         ("airspeed", "groundspeed", "alt", "climb", "heading", "throttle")),
+}
+
+
+def decode_telemetry(frame: MavlinkFrame) -> dict | None:
+    """Расшифровать поля телеметрии из кадра (только известные сообщения).
+
+    Возвращает {"name": имя, "values": {поле: значение}} либо None,
+    если сообщение не телеметрическое или payload короче ожидаемого.
+    """
+    spec = TELEMETRY_SPECS.get(frame.msgid)
+    if spec is None:
+        return None
+    name, fmt, fields = spec
+    size = struct.calcsize(fmt)
+    if len(frame.payload) < size:
+        return None
+    values = struct.unpack_from(fmt, frame.payload)
+    return {"name": name, "values": dict(zip(fields, values))}
 
 
 def x25_crc(data: bytes, crc: int = 0xFFFF) -> int:

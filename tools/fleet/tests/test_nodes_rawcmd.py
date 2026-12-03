@@ -39,6 +39,47 @@ class TestRegistry(unittest.TestCase):
             with self.assertRaises(nodes.NodeError):
                 nodes.load_registry(p)
 
+    def test_network_node_host_column(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "nodes.csv"
+            p.write_text("name,port,busid,host\n"
+                         "air5,,,192.168.0.21\n"
+                         "air6,rfc2217://192.168.0.10:4001,,192.168.0.22\n")
+            reg = nodes.load_registry(p)
+            self.assertEqual(reg["air5"].host, "192.168.0.21")
+            self.assertEqual(reg["air5"].port, "")
+            self.assertEqual(reg["air6"].port, "rfc2217://192.168.0.10:4001")
+            self.assertEqual(nodes.resolve_host("air6", reg), "192.168.0.22")
+            # узел без serial-порта не резолвится как порт
+            with self.assertRaises(nodes.NodeError):
+                nodes.resolve_node("air5", reg)
+
+    def test_resolve_target(self):
+        reg = {"gnd": nodes.NodeDef(name="gnd", port="/dev/ttyACM0")}
+        self.assertEqual(nodes.resolve_target("gnd", reg).port, "/dev/ttyACM0")
+        self.assertEqual(nodes.resolve_target("/dev/ttyUSB5", reg).port,
+                         "/dev/ttyUSB5")
+        self.assertTrue(nodes.is_network_port("rfc2217://h:1"))
+        self.assertFalse(nodes.is_network_port("/dev/ttyACM0"))
+        # адрес узла в сети (IPv4/DNS с точкой) — прямой таргет
+        t = nodes.resolve_target("192.168.2.1", reg)
+        self.assertEqual(t.host, "192.168.2.1")
+        t = nodes.resolve_target("192.168.2.1:8080", reg)
+        self.assertEqual(t.host, "192.168.2.1:8080")
+        t = nodes.resolve_target("dronebridge.local", reg)
+        self.assertEqual(t.host, "dronebridge.local")
+        # имя без точки — не хост: нужна запись в реестре
+        with self.assertRaises(nodes.NodeError):
+            nodes.resolve_target("air9", reg)
+
+    def test_resolve_host_explicit_wins(self):
+        reg = {"air5": nodes.NodeDef(name="air5", port="", host="10.0.0.5")}
+        self.assertEqual(nodes.resolve_host("air5", reg), "10.0.0.5")
+        self.assertEqual(nodes.resolve_host("air5", reg, explicit="10.0.0.9"),
+                         "10.0.0.9")
+        with self.assertRaises(nodes.NodeError):
+            nodes.resolve_host("gnd", reg)
+
 
 class TestRawCmd(unittest.TestCase):
     def test_parse_hex(self):

@@ -44,8 +44,10 @@ struct RadioStatus {
 // прийти несколько сообщений).
 enum class Event : uint8_t {
     None = 0,
-    RcChannels = 1u << 0,  // RC_CHANNELS_OVERRIDE принят, rc() обновлён
-    RadioStatus = 1u << 1, // RADIO_STATUS принят, radio() обновлён
+    RcChannels = 1u << 0,       // RC_CHANNELS_OVERRIDE принят, rc() обновлён
+    RadioStatus = 1u << 1,      // RADIO_STATUS принят, radio() обновлён
+    Reboot = 1u << 2,           // MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN (param1=1)
+    RebootBootloader = 1u << 3, // то же, param1=3: остаться в bootloader (DFU)
 };
 
 constexpr Event operator|(Event a, Event b)
@@ -72,6 +74,13 @@ struct Telemetry {
 
     // SYS_STATUS: АКБ (мВ; 0 — нет данных).
     uint16_t battery_mv = 0;
+
+    // SYS_STATUS: биты MAV_SYS_STATUS_SENSOR_* — что прошивка обслуживает
+    // (present/enabled) и что сейчас исправно (health). Флаги ошибок
+    // драйверов/связи — в health.
+    uint32_t sensors_present = 0;
+    uint32_t sensors_enabled = 0;
+    uint32_t sensors_health = 0;
 
     // LOCAL_POSITION_NED: оценка состояния (NED, м/м·с⁻¹).
     uint32_t time_boot_ms = 0;
@@ -105,13 +114,18 @@ public:
     // Последний принятый статус радиолинка (flow control — radio().txbuf).
     const RadioStatus &radio() const { return radio_; }
 
+    // Диагностика в STATUSTEXT (severity — MAV_SEVERITY_*): фиксированная
+    // очередь без динамической памяти; при переполнении новое сообщение
+    // отбрасывается. Отправляется encode_due() с приоритетом над периодикой.
+    void log_status(uint8_t severity, const char *text);
+
     /* ==================== Передача ==================== */
 
     // Кодирует ровно одно сообщение телеметрии, «должное» по рейт-планировщику
-    // (приоритет: HEARTBEAT → SYS_STATUS → LOCAL_POSITION_NED →
-    // BLIMP_UWB_STATUS; периоды — BLIMP_*_PERIOD_MS в blimp_config.h).
-    // Возвращает число записанных байт (0 — нечего отправлять, буфер мал
-    // либо flow control по radio().txbuf запрещает отправку).
+    // (приоритет: COMMAND_ACK → STATUSTEXT → HEARTBEAT → SYS_STATUS →
+    // LOCAL_POSITION_NED → BLIMP_UWB_STATUS; периоды — BLIMP_*_PERIOD_MS в
+    // blimp_config.h). Возвращает число записанных байт (0 — нечего отправлять,
+    // буфер мал либо flow control по radio().txbuf запрещает отправку).
     // Вызывать на каждом тике суперцикла.
     size_t encode_due(uint32_t now_ms, const Telemetry &t, uint8_t *out, size_t cap);
 
@@ -121,11 +135,17 @@ private:
     // Применяет RC_CHANNELS_OVERRIDE к rc_ (ignore/release — прежнее значение).
     void apply_rc_override(const mavlink_rc_channels_override_t &o);
 
+    // COMMAND_LONG: MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN (событие) и прочие
+    // команды — наружу. Всегда ставит COMMAND_ACK в очередь отправки.
+    Event handle_command_long(const mavlink_command_long_t &c);
+
     // Кодирование отдельных сообщений; возвращает число байт (0 — cap мал).
     size_t encode_heartbeat(const Telemetry &t, uint8_t *out, size_t cap);
     size_t encode_sys_status(const Telemetry &t, uint8_t *out, size_t cap);
     size_t encode_local_position(const Telemetry &t, uint8_t *out, size_t cap);
     size_t encode_uwb_status(const Telemetry &t, uint8_t *out, size_t cap);
+    size_t encode_command_ack(uint8_t *out, size_t cap);
+    size_t encode_statustext(uint8_t *out, size_t cap);
 
     // Сериализация: 0 при cap < kMaxFrameLen.
     size_t to_buffer(const mavlink_message_t &msg, uint8_t *out, size_t cap);
@@ -143,6 +163,20 @@ private:
     // Рейт-планировщик.
     uint32_t last_ms_[kMsgKinds] = {0, 0, 0, 0};
     bool sent_[kMsgKinds] = {false, false, false, false};
+
+    // Ответ на последний COMMAND_LONG (один на очередь, без дин. памяти).
+    bool ack_pending_ = false;
+    uint16_t ack_command_ = 0;
+    uint8_t ack_result_ = 0;
+
+    // Очередь STATUSTEXT (диагностика).
+    static constexpr size_t kStatusQueueLen = 4;
+    static constexpr size_t kStatusTextLen = 50;  // по спеке STATUSTEXT
+    char status_text_[kStatusQueueLen][kStatusTextLen] = {};
+    uint8_t status_severity_[kStatusQueueLen] = {};
+    uint8_t status_head_ = 0;
+    uint8_t status_tail_ = 0;
+    uint32_t status_dropped_ = 0;
 
     // Flow control по txbuf: стоп ниже BLIMP_TXBUF_PAUSE_PCT, возобновление от
     // BLIMP_TXBUF_RESUME_PCT (гистерезис). Без RADIO_STATUS отправляем всегда.

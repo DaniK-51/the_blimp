@@ -29,6 +29,9 @@ set(HAL_SOURCES
     ${HAL_DIR}/Src/stm32f7xx_hal_flash_ex.c
     ${HAL_DIR}/Src/stm32f7xx_hal_pwr.c
     ${HAL_DIR}/Src/stm32f7xx_hal_pwr_ex.c
+    ${HAL_DIR}/Src/stm32f7xx_hal_pcd.c
+    ${HAL_DIR}/Src/stm32f7xx_hal_pcd_ex.c
+    ${HAL_DIR}/Src/stm32f7xx_ll_usb.c
     ${HAL_DIR}/Src/stm32f7xx_hal_spi.c
     ${HAL_DIR}/Src/stm32f7xx_hal_uart.c
 )
@@ -40,6 +43,7 @@ add_executable(blimp_fc
     src/board/board_mamba_f722_app.cpp
     src/board/stm32f7xx_it.c
     src/drivers/uart_stm32.cpp
+    src/drivers/usb_cdc_stm32.cpp
     ${DEVICE_DIR}/Source/Templates/system_stm32f7xx.c
     ${DEVICE_DIR}/Source/Templates/gcc/startup_stm32f722xx.s
     ${HAL_SOURCES}

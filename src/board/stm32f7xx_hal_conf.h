@@ -70,6 +70,7 @@ extern "C" {
 #define HAL_DMA_MODULE_ENABLED
 #define HAL_FLASH_MODULE_ENABLED
 #define HAL_GPIO_MODULE_ENABLED
+#define HAL_PCD_MODULE_ENABLED
 #define HAL_PWR_MODULE_ENABLED
 #define HAL_RCC_MODULE_ENABLED
 #define HAL_SPI_MODULE_ENABLED
@@ -81,6 +82,9 @@ extern "C" {
 #endif
 #ifdef HAL_GPIO_MODULE_ENABLED
 #include "stm32f7xx_hal_gpio.h"
+#endif
+#ifdef HAL_PCD_MODULE_ENABLED
+#include "stm32f7xx_hal_pcd.h"
 #endif
 #ifdef HAL_DMA_MODULE_ENABLED
 #include "stm32f7xx_hal_dma.h"

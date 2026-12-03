@@ -36,9 +36,19 @@ class ProvisionResult:
 
 def provision_nvs(port: str, settings: dict, esptool: Esptool | None = None,
                   verify: bool = True,
-                  image_size: int = NVS_PARTITION_SIZE) -> ProvisionResult:
-    """Прошить настройки в раздел nvs; при verify=True — прочитать и сверить."""
+                  image_size: int = NVS_PARTITION_SIZE,
+                  on_log=None) -> ProvisionResult:
+    """Прошить настройки в раздел nvs; при verify=True — прочитать и сверить.
+
+    on_log — колбэк (строка) для стриминга лога по мере появления.
+    """
     result = ProvisionResult(port=port, method="nvs", settings=dict(settings))
+
+    def emit(line: str) -> None:
+        result.log.append(line)
+        if on_log is not None:
+            on_log(line)
+
     items = db_params.items_for_nvs(settings)
     image = nvs_image.build_image(items, size=image_size)
 
@@ -46,12 +56,12 @@ def provision_nvs(port: str, settings: dict, esptool: Esptool | None = None,
     with tempfile.TemporaryDirectory() as td:
         img_path = Path(td) / "settings_nvs.bin"
         img_path.write_bytes(image)
-        result.log.append(f"nvs-образ: {len(image)} байт, {len(items)} параметров")
+        emit(f"nvs-образ: {len(image)} байт, {len(items)} параметров")
         # Прошиваем ТОЛЬКО раздел nvs (0x9000): erase_flash всего чипа не нужен
         wr = esptool.write_flash(
             port, [], [FlashImage(addr=NVS_PARTITION_OFFSET, path=str(img_path))],
             [img_path], extra=["--before", "default_reset", "--after", "hard_reset"])
-        result.log.append("write-flash nvs: " + ("ok" if wr.ok else f"ошибка: {wr.output.strip()[-200:]}"))
+        emit("write-flash nvs: " + ("ok" if wr.ok else f"ошибка: {wr.output.strip()[-200:]}"))
         if not wr.ok:
             return result
 
@@ -59,36 +69,42 @@ def provision_nvs(port: str, settings: dict, esptool: Esptool | None = None,
             dump_path = Path(td) / "nvs_readback.bin"
             rd = esptool.read_flash(port, NVS_PARTITION_OFFSET, image_size, dump_path)
             if not rd.ok:
-                result.log.append("verify: не удалось прочитать раздел: " + rd.output.strip()[-200:])
+                emit("verify: не удалось прочитать раздел: " + rd.output.strip()[-200:])
                 return result
             try:
                 items_back = nvs_image.parse_image(dump_path.read_bytes())
             except nvs_image.NvsError as e:
-                result.log.append(f"verify: образ не парсится: {e}")
+                emit(f"verify: образ не парсится: {e}")
                 return result
             back = {it.key: it.value for it in items_back}
             mismatch = {k: (v, back.get(k)) for k, v in settings.items()
                         if str(back.get(k)) != str(v)}
             if mismatch:
-                result.log.append(f"verify: расхождения: {mismatch}")
+                emit(f"verify: расхождения: {mismatch}")
                 return result
             result.verified = True
-            result.log.append(f"verify: ok, прочитано {len(back)} ключей")
+            emit(f"verify: ok, прочитано {len(back)} ключей")
     result.ok = True
     return result
 
 
 def provision_http(host: str, settings: dict,
-                   timeout: float = 10.0) -> ProvisionResult:
+                   timeout: float = 10.0, on_log=None) -> ProvisionResult:
     """Применить настройки через HTTP API (узел перезагрузится)."""
     result = ProvisionResult(port=host, method="http", settings=dict(settings))
+
+    def emit(line: str) -> None:
+        result.log.append(line)
+        if on_log is not None:
+            on_log(line)
+
     payload = db_params.settings_to_json(settings)
     try:
         resp = httpapi.post_settings(host, payload, timeout=timeout)
     except httpapi.HttpApiError as e:
-        result.log.append(str(e))
+        emit(str(e))
         return result
-    result.log.append(f"http: {resp.get('msg', resp)}")
+    emit(f"http: {resp.get('msg', resp)}")
     result.ok = resp.get("status") == "success"
     result.verified = result.ok
     return result

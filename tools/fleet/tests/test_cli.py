@@ -9,8 +9,8 @@ from unittest import mock
 import cli
 from _ctx import FLEET_DIR, FIXTURES
 
-SUBCOMMANDS = ["doctor", "discover", "flash", "provision", "monitor",
-               "link-test", "cmd"]
+SUBCOMMANDS = ["doctor", "discover", "flash", "ota", "reboot", "provision",
+               "monitor", "link-test", "cmd"]
 
 
 class TestHelpSmoke(unittest.TestCase):
@@ -90,6 +90,34 @@ class TestFlashProvisionFlag(unittest.TestCase):
         self.assertTrue(args.provision)
         args = cli.build_parser().parse_args(["flash", "node1"])
         self.assertFalse(args.provision)
+
+
+class TestRemoteCommands(unittest.TestCase):
+    """Парсер новых команд удалённого обслуживания (reboot/ota)."""
+
+    def test_reboot_flags(self):
+        args = cli.build_parser().parse_args(
+            ["reboot", "air5", "--http", "192.168.2.1", "--no-wait"])
+        self.assertEqual(args.func, cli.cmd_reboot)
+        self.assertEqual(args.http, "192.168.2.1")
+        self.assertFalse(args.wait)
+        # по умолчанию ждём перезагрузки
+        args = cli.build_parser().parse_args(["reboot", "air5"])
+        self.assertTrue(args.wait)
+
+    def test_ota_flags(self):
+        args = cli.build_parser().parse_args(
+            ["ota", "--all", "--fw", "/tmp/fw", "--via", "http"])
+        self.assertEqual(args.func, cli.cmd_ota)
+        self.assertTrue(args.all)
+        self.assertEqual(args.fw, "/tmp/fw")
+        self.assertEqual(args.via, "http")
+        args = cli.build_parser().parse_args(["ota", "air5"])
+        self.assertEqual(args.via, "auto")
+
+    def test_flash_via_flag(self):
+        args = cli.build_parser().parse_args(["flash", "--all", "--via", "serial"])
+        self.assertEqual(args.via, "serial")
 
 
 class TestCmdRaw(unittest.TestCase):

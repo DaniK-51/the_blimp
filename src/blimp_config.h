@@ -15,13 +15,17 @@
 // Модель MCU (информационно). Должна совпадать с тем, что подобрано в
 // src/board/stm32f722_flash.ld (объёмы FLASH/RAM) и в имени startup-файла.
 #ifndef BLIMP_MCU_MODEL
-#define BLIMP_MCU_MODEL "STM32F722RET6"   // TODO: сверить с шелкографией платы
+#define BLIMP_MCU_MODEL "STM32F722RET6"   // по Betaflight MAMBAF722_2022B (STM32F722, 512K flash)
 #endif
 
 /* ==================== Тактирование ==================== */
 
+// Кварц 8 МГц — подтверждено по Betaflight: HSE_VALUE ?= 8000000
+// (make/Makefile), для F7-таргетов не переопределяется; MAMBAF722_2022B
+// своего HSE_VALUE не задаёт. Значение также идёт в HSE_VALUE HAL
+// (src/board/stm32f7xx_hal_conf.h) — от него зависит расчёт бод UART.
 #ifndef BLIMP_HSE_HZ
-#define BLIMP_HSE_HZ 8000000U             // TODO: кварц на плате (часто 8 или 25 МГц)
+#define BLIMP_HSE_HZ 8000000U
 #endif
 
 #ifndef BLIMP_SYSCLK_HZ
@@ -68,7 +72,9 @@
 #endif
 
 /* ==================== UART: CRSF (ELRS) ==================== */
-// TODO: пины/UART/AF — заглушки. Бод CRSF обычно 420000.
+// Вариант А (CRSF, не используется в текущей схеме): тот же разъём UART1
+// платы (PB6/PB7), бод CRSF обычно 420000. Пины — по Betaflight
+// MAMBAF722_2022B: UART1_TX_PIN PB6, UART1_RX_PIN PB7.
 
 #ifndef BLIMP_CRSF_UART
 #define BLIMP_CRSF_UART USART1
@@ -77,16 +83,16 @@
 #define BLIMP_CRSF_UART_BAUD 420000U
 #endif
 #ifndef BLIMP_CRSF_UART_TX_PORT
-#define BLIMP_CRSF_UART_TX_PORT GPIOA
+#define BLIMP_CRSF_UART_TX_PORT GPIOB
 #endif
 #ifndef BLIMP_CRSF_UART_TX_PIN
-#define BLIMP_CRSF_UART_TX_PIN GPIO_PIN_9
+#define BLIMP_CRSF_UART_TX_PIN GPIO_PIN_6
 #endif
 #ifndef BLIMP_CRSF_UART_RX_PORT
-#define BLIMP_CRSF_UART_RX_PORT GPIOA
+#define BLIMP_CRSF_UART_RX_PORT GPIOB
 #endif
 #ifndef BLIMP_CRSF_UART_RX_PIN
-#define BLIMP_CRSF_UART_RX_PIN GPIO_PIN_10
+#define BLIMP_CRSF_UART_RX_PIN GPIO_PIN_7
 #endif
 #ifndef BLIMP_CRSF_UART_AF
 #define BLIMP_CRSF_UART_AF GPIO_AF7_USART1
@@ -98,6 +104,10 @@
 // RADIO_STATUS (flow control/качество, 100 Гц); выход: телеметрия.
 // Подробности: docs/protocol.md, docs/adr/0003, backlog/research-elrs-mavlink-compat.md.
 
+// Пины: UART1 платы (приёмник ELRS припаян к «первому UART»), PB6/PB7 —
+// по Betaflight MAMBAF722_2022B (UART1_TX_PIN PB6, UART1_RX_PIN PB7).
+// ВНИМАНИЕ: PA9/PA10 (старые заглушки) на этой плате — MOTOR4/MOTOR7!
+
 #ifndef BLIMP_RADIO_UART
 #define BLIMP_RADIO_UART USART1
 #endif
@@ -105,16 +115,16 @@
 #define BLIMP_RADIO_UART_BAUD 460800U   // фиксировано прошивкой ELRS в MAVLink-режиме!
 #endif
 #ifndef BLIMP_RADIO_UART_TX_PORT
-#define BLIMP_RADIO_UART_TX_PORT GPIOA
+#define BLIMP_RADIO_UART_TX_PORT GPIOB
 #endif
 #ifndef BLIMP_RADIO_UART_TX_PIN
-#define BLIMP_RADIO_UART_TX_PIN GPIO_PIN_9
+#define BLIMP_RADIO_UART_TX_PIN GPIO_PIN_6
 #endif
 #ifndef BLIMP_RADIO_UART_RX_PORT
-#define BLIMP_RADIO_UART_RX_PORT GPIOA
+#define BLIMP_RADIO_UART_RX_PORT GPIOB
 #endif
 #ifndef BLIMP_RADIO_UART_RX_PIN
-#define BLIMP_RADIO_UART_RX_PIN GPIO_PIN_10
+#define BLIMP_RADIO_UART_RX_PIN GPIO_PIN_7
 #endif
 #ifndef BLIMP_RADIO_UART_AF
 #define BLIMP_RADIO_UART_AF GPIO_AF7_USART1
@@ -188,38 +198,44 @@
 #ifndef BLIMP_DSHOT_TIM
 #define BLIMP_DSHOT_TIM TIM3
 #endif
+// Пины моторов — по Betaflight MAMBAF722_2022B: MOTOR1 PC8, MOTOR2 PC9,
+// MOTOR3 PA8, MOTOR4 PA9 (старые заглушки PB0/PB1/PB4/PB5 на этой плате —
+// MOTOR5/6/8 и SPI3_SDO!). TODO: таймеры (PC8/PC9 — TIM3, PA8/PA9 — TIM1).
+
 #ifndef BLIMP_DSHOT_M1_PORT
-#define BLIMP_DSHOT_M1_PORT GPIOB
+#define BLIMP_DSHOT_M1_PORT GPIOC
 #endif
 #ifndef BLIMP_DSHOT_M1_PIN
-#define BLIMP_DSHOT_M1_PIN GPIO_PIN_0
+#define BLIMP_DSHOT_M1_PIN GPIO_PIN_8
 #endif
 #ifndef BLIMP_DSHOT_M2_PORT
-#define BLIMP_DSHOT_M2_PORT GPIOB
+#define BLIMP_DSHOT_M2_PORT GPIOC
 #endif
 #ifndef BLIMP_DSHOT_M2_PIN
-#define BLIMP_DSHOT_M2_PIN GPIO_PIN_1
+#define BLIMP_DSHOT_M2_PIN GPIO_PIN_9
 #endif
 #ifndef BLIMP_DSHOT_M3_PORT
-#define BLIMP_DSHOT_M3_PORT GPIOB
+#define BLIMP_DSHOT_M3_PORT GPIOA
 #endif
 #ifndef BLIMP_DSHOT_M3_PIN
-#define BLIMP_DSHOT_M3_PIN GPIO_PIN_4
+#define BLIMP_DSHOT_M3_PIN GPIO_PIN_8
 #endif
 #ifndef BLIMP_DSHOT_M4_PORT
-#define BLIMP_DSHOT_M4_PORT GPIOB
+#define BLIMP_DSHOT_M4_PORT GPIOA
 #endif
 #ifndef BLIMP_DSHOT_M4_PIN
-#define BLIMP_DSHOT_M4_PIN GPIO_PIN_5
+#define BLIMP_DSHOT_M4_PIN GPIO_PIN_9
 #endif
 
 /* ==================== Батарея (ADC) ==================== */
+// По Betaflight MAMBAF722_2022B: ADC_VBAT_PIN PC1 (ADC3_IN11), делитель
+// по DEFAULT_VOLTAGE_METER_SCALE 115 (x10). TODO: драйвер ADC.
 
 #ifndef BLIMP_BATT_ADC
-#define BLIMP_BATT_ADC ADC1
+#define BLIMP_BATT_ADC ADC3
 #endif
 #ifndef BLIMP_BATT_ADC_CHANNEL
-#define BLIMP_BATT_ADC_CHANNEL ADC_CHANNEL_1
+#define BLIMP_BATT_ADC_CHANNEL ADC_CHANNEL_11
 #endif
 #ifndef BLIMP_BATT_DIVIDER
 #define BLIMP_BATT_DIVIDER 11.0f          // коэффициент делителя напряжения
@@ -229,6 +245,41 @@
 #endif
 #ifndef BLIMP_BATT_CRIT_MV
 #define BLIMP_BATT_CRIT_MV 6000U          // TODO: под АКБ, суммарно, мВ
+#endif
+
+/* ==================== USB CDC (Virtual COM Port) ==================== */
+// USB OTG FS (PA11/PA12 = DM/DP, AF10) — канал наблюдаемости №1:
+// тот же MAVLink-поток (телеметрия/диагностика/команды), что и в радио.
+// VID/PID — стандартные ST VCP (0483:5740): драйверы (cdc_acm/usbser)
+// подхватывают устройство по классу без установки драйверов.
+
+#ifndef BLIMP_USB_DM_PORT
+#define BLIMP_USB_DM_PORT GPIOA
+#endif
+#ifndef BLIMP_USB_DM_PIN
+#define BLIMP_USB_DM_PIN GPIO_PIN_11
+#endif
+#ifndef BLIMP_USB_DP_PORT
+#define BLIMP_USB_DP_PORT GPIOA
+#endif
+#ifndef BLIMP_USB_DP_PIN
+#define BLIMP_USB_DP_PIN GPIO_PIN_12
+#endif
+#ifndef BLIMP_USB_AF
+#define BLIMP_USB_AF GPIO_AF10_OTG_FS
+#endif
+#ifndef BLIMP_USB_VID
+#define BLIMP_USB_VID 0x0483U
+#endif
+#ifndef BLIMP_USB_PID
+#define BLIMP_USB_PID 0x5740U
+#endif
+
+/* ==================== Перезагрузка/DFU ==================== */
+// Задержка между командой MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN и сбросом:
+// успеть выслать COMMAND_ACK и осушить TX-буферы (мс).
+#ifndef BLIMP_REBOOT_ACK_DELAY_MS
+#define BLIMP_REBOOT_ACK_DELAY_MS 250U
 #endif
 
 /* ==================== Failsafe: таймауты ==================== */

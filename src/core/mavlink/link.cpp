@@ -78,6 +78,13 @@ Event Link::parse(const uint8_t *data, size_t len)
                 apply_rc_override(o);
                 events |= Event::RcChannels;
             }
+        } else if (msg.msgid == MAVLINK_MSG_ID_COMMAND_LONG) {
+            mavlink_command_long_t c = {};
+            mavlink_msg_command_long_decode(&msg, &c);
+            if ((c.target_system == 0 || c.target_system == kSysId) &&
+                (c.target_component == 0 || c.target_component == kCompId)) {
+                events |= handle_command_long(c);
+            }
         } else if (msg.msgid == MAVLINK_MSG_ID_RADIO_STATUS) {
             mavlink_radio_status_t r = {};
             mavlink_msg_radio_status_decode(&msg, &r);
@@ -121,6 +128,56 @@ void Link::apply_rc_override(const mavlink_rc_channels_override_t &o)
     }
 }
 
+Event Link::handle_command_long(const mavlink_command_long_t &c)
+{
+    uint8_t result = MAV_RESULT_UNSUPPORTED;
+    Event event = Event::None;
+
+    if (c.command == MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN) {
+        // param1: 0 — ничего, 1 — reboot, 2 — shutdown, 3 — reboot в bootloader
+        // (остаться до обновления) — наш программный вход в USB DFU.
+        if (c.param1 == 0.0f) {
+            result = MAV_RESULT_ACCEPTED;
+        } else if (c.param1 == 1.0f) {
+            result = MAV_RESULT_ACCEPTED;
+            event = Event::Reboot;
+        } else if (c.param1 == 3.0f) {
+            result = MAV_RESULT_ACCEPTED;
+            event = Event::RebootBootloader;
+        } else {
+            result = MAV_RESULT_DENIED;  // shutdown и прочее не поддерживаем
+        }
+    }
+
+    // Ответ — в очередь (отправляется encode_due раньше периодики).
+    ack_command_ = c.command;
+    ack_result_ = result;
+    ack_pending_ = true;
+    return event;
+}
+
+void Link::log_status(uint8_t severity, const char *text)
+{
+    if (text == nullptr) {
+        return;
+    }
+    const uint8_t used = static_cast<uint8_t>(status_tail_ - status_head_);
+    if (used >= kStatusQueueLen) {
+        status_dropped_ = status_dropped_ + 1;
+        return;
+    }
+    char *dst = status_text_[status_tail_ % kStatusQueueLen];
+    size_t i = 0;
+    for (; i + 1 < kStatusTextLen && text[i] != '\0'; ++i) {
+        dst[i] = text[i];
+    }
+    for (; i < kStatusTextLen; ++i) {
+        dst[i] = '\0';
+    }
+    status_severity_[status_tail_ % kStatusQueueLen] = severity;
+    status_tail_ = static_cast<uint8_t>(status_tail_ + 1);
+}
+
 /* ==================== Передача ==================== */
 
 bool Link::due(uint8_t kind, uint32_t now_ms) const
@@ -143,6 +200,22 @@ size_t Link::encode_due(uint32_t now_ms, const Telemetry &t, uint8_t *out, size_
     }
     if (tx_paused_) {
         return 0;
+    }
+
+    // Приоритет: ответ на команду -> диагностика -> периодика.
+    if (ack_pending_) {
+        const size_t n = encode_command_ack(out, cap);
+        if (n > 0) {
+            ack_pending_ = false;
+        }
+        return n;
+    }
+    if (status_head_ != status_tail_) {
+        const size_t n = encode_statustext(out, cap);
+        if (n > 0) {
+            status_head_ = static_cast<uint8_t>(status_head_ + 1);
+        }
+        return n;
     }
 
     for (uint8_t kind = 0; kind < kMsgKinds; ++kind) {
@@ -190,7 +263,7 @@ size_t Link::encode_sys_status(const Telemetry &t, uint8_t *out, size_t cap)
 {
     mavlink_message_t msg = {};
     mavlink_msg_sys_status_pack(kSysId, kCompId, &msg,
-                                0, 0, 0,              // сенсоры: не описаны
+                                t.sensors_present, t.sensors_enabled, t.sensors_health,
                                 0,                    // load
                                 t.battery_mv,         // voltage_battery, мВ
                                 -1,                   // current_battery: нет данных
@@ -214,6 +287,24 @@ size_t Link::encode_uwb_status(const Telemetry &t, uint8_t *out, size_t cap)
     mavlink_msg_blimp_uwb_status_pack(kSysId, kCompId, &msg, t.time_us,
                                       t.uwb_m[0], t.uwb_m[1], t.uwb_m[2],
                                       t.uwb_age_ms, t.uwb_quality, t.uwb_valid ? 1 : 0);
+    return to_buffer(msg, out, cap);
+}
+
+size_t Link::encode_command_ack(uint8_t *out, size_t cap)
+{
+    mavlink_message_t msg = {};
+    mavlink_msg_command_ack_pack(kSysId, kCompId, &msg, ack_command_, ack_result_,
+                                 0 /*progress*/, 0 /*result_param2*/,
+                                 0 /*target_system*/, 0 /*target_component*/);
+    return to_buffer(msg, out, cap);
+}
+
+size_t Link::encode_statustext(uint8_t *out, size_t cap)
+{
+    mavlink_message_t msg = {};
+    mavlink_msg_statustext_pack(kSysId, kCompId, &msg,
+                                status_severity_[status_head_ % kStatusQueueLen],
+                                status_text_[status_head_ % kStatusQueueLen], 0, 0);
     return to_buffer(msg, out, cap);
 }
 

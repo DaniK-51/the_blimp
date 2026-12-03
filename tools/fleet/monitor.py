@@ -13,7 +13,7 @@ from __future__ import annotations
 import sys
 import time
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 
 import crsf
 import mavframes
@@ -42,6 +42,8 @@ class MonitorStats:
     link_stats: crsf.LinkStats | None = None
     mav_bad_crc: int = 0
     crsf_bad_crc: int = 0
+    # последние значения телеметрии: имя сообщения -> {поле: значение}
+    telemetry: dict = field(default_factory=dict)
 
     _mav: mavframes.MavlinkParser = field(default_factory=mavframes.MavlinkParser)
     _crsf: crsf.CrsfParser = field(default_factory=crsf.CrsfParser)
@@ -51,6 +53,10 @@ class MonitorStats:
         self.bytes_total += len(data)
         for frame in self._mav.feed(data):
             self.mav_frames[frame.msgid] += 1
+            if mavframes.match_probe(frame) is None:  # probe-кадры — не телеметрия
+                tel = mavframes.decode_telemetry(frame)
+                if tel is not None:
+                    self.telemetry[tel["name"]] = tel["values"]
         for frame in self._crsf.feed(data):
             self.crsf_frames[frame.frame_type] += 1
             stats = crsf.decode_link_stats(frame)
@@ -94,6 +100,21 @@ class MonitorStats:
         if self.mav_bad_crc or self.crsf_bad_crc:
             lines.append(f"  ошибки crc: mavlink {self.mav_bad_crc}, crsf {self.crsf_bad_crc}")
         return "\n".join(lines)
+
+    def to_dict(self) -> dict:
+        """Снимок статистики в JSON-виде (для веб-интерфейса)."""
+        return {
+            "elapsed": round(self.elapsed, 2),
+            "bytes_total": self.bytes_total,
+            "bytes_per_sec": round(self.bytes_total / self.elapsed, 1),
+            "mav_frames": {msg_name(m): n for m, n in self.mav_frames.most_common()},
+            "crsf_frames": {crsf.FRAME_NAMES.get(t, f"0x{t:02x}"): n
+                            for t, n in self.crsf_frames.most_common()},
+            "link_stats": asdict(self.link_stats) if self.link_stats else None,
+            "telemetry": {name: dict(vals) for name, vals in self.telemetry.items()},
+            "mav_bad_crc": self.mav_bad_crc,
+            "crsf_bad_crc": self.crsf_bad_crc,
+        }
 
 
 def run_monitor(ser, duration: float | None = None, interval: float = 2.0,

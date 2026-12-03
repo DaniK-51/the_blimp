@@ -6,6 +6,10 @@
 //
 // Радиолинк: ELRS-приёмник в MAVLink-режиме (UART 460800 8N1) — вход
 // RC_CHANNELS_OVERRIDE (ручки) + RADIO_STATUS, выход — телеметрия.
+//
+// USB CDC (Virtual COM Port): тот же MAVLink-поток (телеметрия/диагностика/
+// команды) — канал наблюдаемости №1. Отказ одного драйвера НЕ останавливает
+// прошивку: ошибка уходит в STATUSTEXT и флаги SYS_STATUS, остальное работает.
 
 #include "board/board.hpp"
 #include "blimp_config.h"
@@ -15,10 +19,9 @@
 #include "core/mavlink/link.hpp"
 #include "core/mixer/mixer.hpp"
 #include "drivers/uart_stm32.hpp"
+#include "drivers/usb_cdc_stm32.hpp"
 
 #include <stm32f7xx_hal.h>
-
-extern "C" void Error_Handler(void);
 
 namespace {
 
@@ -32,6 +35,11 @@ constexpr size_t kRcPitch = 1;
 constexpr size_t kRcForward = 2;
 constexpr size_t kRcYaw = 3;
 
+// Биты MAV_SYS_STATUS_SENSOR_* в SYS_STATUS: present/enabled — что обслуживаем,
+// health — что сейчас исправно (флаги ошибок драйверов/связи).
+constexpr uint32_t kSensorRc = MAV_SYS_STATUS_SENSOR_RC_RECEIVER;
+constexpr uint32_t kSensorUwb = MAV_SYS_STATUS_SENSOR_VISION_POSITION;
+
 blimp::estimator::Estimator estimator;
 blimp::control::Controller controller;
 blimp::failsafe::Monitor failsafe;
@@ -39,18 +47,31 @@ blimp::mixer::Mixer mixer;
 blimp::control::Setpoint setpoint;
 blimp::mavlink::Link link;
 blimp::drivers::Stm32Uart radio_uart(BLIMP_RADIO_UART, BLIMP_RADIO_UART_BAUD);
+blimp::drivers::UsbCdc usb_cdc;
 
 }  // namespace
 
 int main()
 {
+    // Такты/пины; board::init() сам уходит в ROM-DFU, если до сброса пришла
+    // команда MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN (param1=3).
     blimp::board::init();
-    if (!radio_uart.init()) {
-        Error_Handler();
-    }
+
+    // Инициализация драйверов — НЕ фатальна: ошибка любого драйвера не
+    // останавливает прошивку, а уходит в диагностику (STATUSTEXT + SYS_STATUS).
+    const bool radio_ok = radio_uart.init();
+    const bool usb_ok = usb_cdc.init();
+    link.log_status(MAV_SEVERITY_INFO, "blimp_fc: start");
+    link.log_status(radio_ok ? MAV_SEVERITY_INFO : MAV_SEVERITY_ERROR,
+                    radio_ok ? "radio uart: ok" : "radio uart: FAIL");
+    link.log_status(usb_ok ? MAV_SEVERITY_INFO : MAV_SEVERITY_ERROR,
+                    usb_ok ? "usb cdc: ok" : "usb cdc: FAIL");
 
     uint32_t last_ms = HAL_GetTick();
     uint32_t last_rc_ms = last_ms;
+    bool have_rc = false;       // был ли хоть один RC_CHANNELS_OVERRIDE
+    uint32_t reboot_at_ms = 0;  // 0 — сброс не запрошен (события Reboot/DFU)
+    bool reboot_to_bl = false;  // запрошен вход в bootloader (DFU)
     while (true) {
         const uint32_t now_ms = HAL_GetTick();
         if (now_ms - last_ms < kTickMs) {
@@ -59,26 +80,43 @@ int main()
         const float dt_s = static_cast<float>(now_ms - last_ms) * 1e-3f;
         last_ms = now_ms;
 
-        // 1. Ввод: MAVLink-поток от ELRS-приёмника (UART) -> link:
-        //    RC_CHANNELS_OVERRIDE -> ручки (estimator.update_rc); прочие
-        //    сообщения линка — в link.radio(). UWB-позиция от ESP-моста и
-        //    чтение IMU — TODO (отдельные драйверы).
+        // 1. Ввод: MAVLink-поток от ELRS-приёмника (UART) и из USB CDC -> link:
+        //    RC_CHANNELS_OVERRIDE -> ручки (estimator.update_rc); COMMAND_LONG
+        //    (reboot/DFU); прочие сообщения линка — в link.radio(). UWB-позиция
+        //    от ESP-моста и чтение IMU — TODO (отдельные драйверы).
         uint8_t rx_buf[128];
-        const size_t rx_n = radio_uart.read(rx_buf, sizeof(rx_buf));
-        const blimp::mavlink::Event events = link.parse(rx_buf, rx_n);
+        size_t rx_n = radio_uart.read(rx_buf, sizeof(rx_buf));
+        blimp::mavlink::Event events = link.parse(rx_buf, rx_n);
+        rx_n = usb_cdc.read(rx_buf, sizeof(rx_buf));
+        events |= link.parse(rx_buf, rx_n);
         if (blimp::mavlink::has(events, blimp::mavlink::Event::RcChannels)) {
             last_rc_ms = now_ms;
+            have_rc = true;
             setpoint.manual.roll = link.rc().norm[kRcRoll];
             setpoint.manual.pitch = link.rc().norm[kRcPitch];
             setpoint.manual.forward = link.rc().norm[kRcForward];
             setpoint.manual.yaw = link.rc().norm[kRcYaw];
         }
 
+        // Перезагрузка / вход в DFU по MAVLink-команде: с задержкой, чтобы
+        // успеть выслать COMMAND_ACK и осушить TX-буферы радио/USB.
+        if (blimp::mavlink::has(events, blimp::mavlink::Event::Reboot) ||
+            blimp::mavlink::has(events, blimp::mavlink::Event::RebootBootloader)) {
+            reboot_to_bl = blimp::mavlink::has(events, blimp::mavlink::Event::RebootBootloader);
+            reboot_at_ms = now_ms + BLIMP_REBOOT_ACK_DELAY_MS;
+        }
+        if (reboot_at_ms != 0 && static_cast<int32_t>(now_ms - reboot_at_ms) >= 0) {
+            if (reboot_to_bl) {
+                blimp::board::reboot_to_bootloader();
+            }
+            blimp::board::reboot();
+        }
+
         // 2. Оценка состояния: estimator.predict(imu, dt_s) TODO.
         //    TODO: estimator.update_uwb() от ESP-моста (UWB-позиция).
 
         // 3. Безопасность.
-        const bool rc_ok = (now_ms - last_rc_ms) < BLIMP_RC_TIMEOUT_MS;
+        const bool rc_ok = have_rc && (now_ms - last_rc_ms) < BLIMP_RC_TIMEOUT_MS;
         const blimp::failsafe::Action action = failsafe.update(
             {/*rc_ok=*/rc_ok, /*uwb_ok=*/estimator.state().uwb_valid, /*battery_ok=*/true});
         (void)action;  // TODO: применять Kill/Hold к выходам и режиму.
@@ -96,6 +134,11 @@ int main()
         tlm.battery_mv = 0;     // TODO: ADC батареи
         tlm.time_boot_ms = now_ms;
         tlm.time_us = static_cast<uint64_t>(now_ms) * 1000ULL;
+        // Флаги ошибок: radio/RC — по факту работы радио, UWB — по оценщику.
+        tlm.sensors_present = kSensorRc | kSensorUwb;
+        tlm.sensors_enabled = kSensorRc | kSensorUwb;
+        tlm.sensors_health = (radio_ok && rc_ok ? kSensorRc : 0U) |
+                             (estimator.state().uwb_valid ? kSensorUwb : 0U);
         for (size_t i = 0; i < 3; ++i) {
             tlm.position_m[i] = estimator.state().position_m[i];
             tlm.velocity_mps[i] = estimator.state().velocity_mps[i];
@@ -109,7 +152,12 @@ int main()
         uint8_t tx_buf[blimp::mavlink::kMaxFrameLen];
         const size_t tx_n = link.encode_due(now_ms, tlm, tx_buf, sizeof(tx_buf));
         if (tx_n > 0) {
+            // Одна и та же телеметрия — в радио (ELRS -> CRSF для пульта) и в
+            // USB CDC (мониторинг/GCS на PC).
             radio_uart.write(tx_buf, tx_n);
+            if (usb_cdc.configured()) {
+                usb_cdc.write(tx_buf, tx_n);
+            }
         }
     }
 }
