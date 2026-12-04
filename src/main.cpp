@@ -59,26 +59,45 @@ int main()
 
     // Инициализация драйверов — НЕ фатальна: ошибка любого драйвера не
     // останавливает прошивку, а уходит в диагностику (STATUSTEXT + SYS_STATUS).
+    // Маркеры стадий: при зависании карман назовёт последнюю (точка гибели).
+    blimp::board::diag_stage(5);
     const bool radio_ok = radio_uart.init();
+    blimp::board::diag_stage(6);
     const bool usb_ok = usb_cdc.init();
+    blimp::board::diag_stage(7);
     link.log_status(MAV_SEVERITY_INFO, "blimp_fc: start");
     link.log_status(radio_ok ? MAV_SEVERITY_INFO : MAV_SEVERITY_ERROR,
                     radio_ok ? "radio uart: ok" : "radio uart: FAIL");
     link.log_status(usb_ok ? MAV_SEVERITY_INFO : MAV_SEVERITY_ERROR,
                     usb_ok ? "usb cdc: ok" : "usb cdc: FAIL");
 
+    // Стадия: драйверы инициализированы (итого 5 моргов до этого места).
+    // Далее — heartbeat: мигаем 2 Гц в основном цикле.
+    blimp::board::diag_stage(8);
+    blimp::board::led_blink(1);
+
+    blimp::board::diag_stage(10);  // цикл стартует
+
     uint32_t last_ms = HAL_GetTick();
     uint32_t last_rc_ms = last_ms;
+    uint32_t last_led_ms = last_ms;
     bool have_rc = false;       // был ли хоть один RC_CHANNELS_OVERRIDE
     uint32_t reboot_at_ms = 0;  // 0 — сброс не запрошен (события Reboot/DFU)
     bool reboot_to_bl = false;  // запрошен вход в bootloader (DFU)
     while (true) {
+        blimp::board::diag_stage(11);
         const uint32_t now_ms = HAL_GetTick();
         if (now_ms - last_ms < kTickMs) {
             continue;  // ждём следующий тик (TODO: тик от аппаратного таймера, не SysTick)
         }
         const float dt_s = static_cast<float>(now_ms - last_ms) * 1e-3f;
         last_ms = now_ms;
+
+        // Heartbeat LED0: жив — мигаем 2 Гц (главный признак жизни прошивки).
+        if (now_ms - last_led_ms >= 500U) {
+            last_led_ms = now_ms;
+            blimp::board::led_toggle();
+        }
 
         // 1. Ввод: MAVLink-поток от ELRS-приёмника (UART) и из USB CDC -> link:
         //    RC_CHANNELS_OVERRIDE -> ручки (estimator.update_rc); COMMAND_LONG
@@ -154,10 +173,14 @@ int main()
         if (tx_n > 0) {
             // Одна и та же телеметрия — в радио (ELRS -> CRSF для пульта) и в
             // USB CDC (мониторинг/GCS на PC).
+            blimp::board::diag_stage(12);  // перед передачей телеметрии
             radio_uart.write(tx_buf, tx_n);
+            blimp::board::diag_stage(13);  // radio write завершён
             if (usb_cdc.configured()) {
                 usb_cdc.write(tx_buf, tx_n);
             }
         }
+        blimp::board::diag_stage(14);  // итерация завершена
+        blimp::board::watchdog_kick();
     }
 }

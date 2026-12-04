@@ -2,6 +2,7 @@
 
 #include "drivers/usb_cdc_stm32.hpp"
 
+#include "board/board.hpp"
 #include "blimp_config.h"
 
 #include <cstring>
@@ -11,13 +12,29 @@ namespace {
 // Реестр: колбэки HAL приходят в глобальные функции (см. внизу файла).
 blimp::drivers::UsbCdc *g_usb = nullptr;
 
+// Счётчик диагностики USB (board::g_usb_diag): насыщающийся байт (до 255)
+// в слове word, байт номер byte_index (0..3). Пишется в контексте прерывания.
+void diag_bump(volatile uint32_t &word, uint32_t byte_index)
+{
+    const uint32_t shift = 8U * byte_index;
+    const uint32_t v = (word >> shift) & 0xFFU;
+    if (v < 0xFFU) {
+        word = (word & ~(0xFFU << shift)) | ((v + 1U) << shift);
+    }
+}
+
 /* ==================== Дескрипторы ==================== */
 
 // Конечные точки: EP0 control; EP1 OUT/IN — bulk (данные CDC);
-// EP3 IN — interrupt (уведомления CDC, не используются, но по спеке ACM).
+// EP2 IN — interrupt (уведомления CDC, не используются, но по спеке ACM).
+// Уведомления — на EP2, а не EP3: у OTG_FS своя TX-FIFO на каждую IN-точку,
+// и HAL рекомендует держать используемые IN-точки подряд (EP1, EP2), иначе
+// FIFO неиспользуемой точки съедает/портит память FIFO (SetTxFiFo(n) пишет
+// DIEPTXF[n-1], точке EP3 без явного SetTxFiFo досталась бы FIFO нулевого
+// размера).
 constexpr uint8_t kEpDataOut = 0x01;
 constexpr uint8_t kEpDataIn = 0x81;
-constexpr uint8_t kEpNotifIn = 0x83;
+constexpr uint8_t kEpNotifIn = 0x82;
 constexpr uint8_t kEp0Mps = 64;
 
 // Device descriptor (CDC ACM: класс задаётся на уровне интерфейса).
@@ -53,7 +70,7 @@ const uint8_t kConfigDesc[] = {
     5, 0x24, 0x06, 0x00, 0x01,
     // CDC Call Management (5): по data-интерфейсу 1
     5, 0x24, 0x01, 0x00, 0x01,
-    // Notification endpoint (7): EP3 IN interrupt, 8 байт
+    // Notification endpoint (7): EP2 IN interrupt, 8 байт
     7, 5, kEpNotifIn, 0x03, 8, 0, 10,
     // Data interface (9): if 1, 2 EP, CDC data
     9, 4, 1, 0, 2, 0x0A, 0x00, 0x00, 0,
@@ -143,6 +160,14 @@ bool UsbCdc::init()
 
     __HAL_RCC_USB_OTG_FS_CLK_ENABLE();
 
+    // Явный сброс USB-периферии («грязный» старт после Go-команды ROM-DFU,
+    // AN2606): загрузчик оставил OTG_FS настроенным и подключённым (pull-up
+    // на D+) — регистры ядра/адрес/FIFO не в reset-состоянии. Сброс возвращает
+    // ядро в чистое состояние и ГАСИТ pull-up: хост гарантированно видит
+    // disconnect старого (DFU) устройства, а не «тихую» подмену.
+    __HAL_RCC_USB_OTG_FS_FORCE_RESET();
+    __HAL_RCC_USB_OTG_FS_RELEASE_RESET();
+
     hpcd_.Instance = USB_OTG_FS;
     hpcd_.Init.dev_endpoints = 4;  // EP0..EP3
     hpcd_.Init.speed = PCD_SPEED_FULL;
@@ -159,14 +184,39 @@ bool UsbCdc::init()
         return false;
     }
 
-    // FIFO (слова по 4 байта): RX 128 слов + TX EP0 32 + TX bulk 48 + TX notif 16.
+    // FIFO (слова по 4 байта): RX 128 слов + TX FIFO по номеру IN-точки:
+    // EP0 32 + EP1 (bulk) 48 + EP2 (notif) 16 = 224 слов (896 Б) —
+    // вписывается в 1.25 КБ RAM OTG_FS (320 слов).
     HAL_PCDEx_SetRxFiFo(&hpcd_, 0x80);
     HAL_PCDEx_SetTxFiFo(&hpcd_, 0, 0x20);
     HAL_PCDEx_SetTxFiFo(&hpcd_, 1, 0x30);
     HAL_PCDEx_SetTxFiFo(&hpcd_, 2, 0x10);
 
+    // EP0 ОБЯЗАТЕЛЬНО открывается через HAL_PCD_EP_Open — как USBD_LL_OpenEP
+    // в эталонном ST-стеке (STM32_USB_Device_Library: при сбросе открыты обе
+    // ветви EP0). Это выставляет ep->maxpacket = 64 для IN и OUT. Без этого
+    // USB_EPStartXfer (ll_usb.c) обрезает ЛЮБУЮ EP0 IN-передачу до 0 байт
+    // («if (xfer_len > maxpacket) xfer_len = maxpacket», maxpacket == 0), и
+    // хост получает ZLP вместо дескриптора: «Device Descriptor Request
+    // Failed» — именно так перечисление падало на Mamba F722.
+    HAL_PCD_EP_Open(&hpcd_, 0x00, kEp0Mps, EP_TYPE_CTRL);
+    HAL_PCD_EP_Open(&hpcd_, 0x80, kEp0Mps, EP_TYPE_CTRL);
+
+    // Свежая сессия диагностики USB (см. board.hpp, g_usb_diag): счётчики
+    // обнуляются здесь, копия в scratch-сектор уедет при СЛЕДУЮЩЕМ старте.
+    blimp::board::g_usb_diag[0] = 0x55534201U;  // магия «USB\x01»
+    blimp::board::g_usb_diag[1] = 0U;
+    blimp::board::g_usb_diag[2] = 0U;
+
     HAL_NVIC_SetPriority(OTG_FS_IRQn, 6, 0);
     HAL_NVIC_EnableIRQ(OTG_FS_IRQn);
+
+    // Пауза в отключённом состоянии перед подключением: HAL_PCD_Init оставил
+    // DCTL.SDIS (soft disconnect), HAL_PCD_Start его снимет. Без заметной
+    // паузы хост не успевает заметить пропадание старого (DFU) устройства и
+    // не начинает перечисление заново — «Blimp FC» тогда не появится никогда.
+    constexpr uint32_t kDisconnectDelayMs = 250;
+    HAL_Delay(kDisconnectDelayMs);
 
     return HAL_PCD_Start(&hpcd_) == HAL_OK;
 }
@@ -283,6 +333,7 @@ void UsbCdc::ep0_status_in()
 
 void UsbCdc::ep0_stall()
 {
+    diag_bump(blimp::board::g_usb_diag[2], 1U);  // счётчик Stall EP0
     ep0_state_ = Ep0State::Idle;
     // SetStall на EP0 сам переармирует приём SETUP (см. hal_pcd.c).
     HAL_PCD_EP_SetStall(&hpcd_, (ep0_req_type_ & 0x80U) != 0U ? 0x80 : 0x00);
@@ -423,6 +474,7 @@ void UsbCdc::set_configuration(uint8_t value)
 
 void UsbCdc::on_setup()
 {
+    diag_bump(blimp::board::g_usb_diag[1], 1U);  // счётчик SETUP
     uint8_t req[8];
     std::memcpy(req, hpcd_.Setup, sizeof(req));
     handle_setup(req);
@@ -430,6 +482,7 @@ void UsbCdc::on_setup()
 
 void UsbCdc::on_data_in(uint8_t epnum)
 {
+    diag_bump(blimp::board::g_usb_diag[1], 2U);  // счётчик DataIn (все EP)
     if (epnum == 0) {
         if (ep0_state_ == Ep0State::DataIn) {
             if (ep0_in_pos_ < ep0_in_len_) {
@@ -458,6 +511,7 @@ void UsbCdc::on_data_in(uint8_t epnum)
 
 void UsbCdc::on_data_out(uint8_t epnum)
 {
+    diag_bump(blimp::board::g_usb_diag[1], 3U);  // счётчик DataOut (все EP)
     if (epnum == 0) {
         if (ep0_state_ == Ep0State::DataOut) {
             // Данные control-записи приняты (целиком или куском).
@@ -500,6 +554,7 @@ void UsbCdc::on_data_out(uint8_t epnum)
 
 void UsbCdc::on_reset()
 {
+    diag_bump(blimp::board::g_usb_diag[2], 0U);  // счётчик Reset/ENUMDNE
     // ENUMDNE: переговоры завершены, ждём SET_CONFIGURATION.
     configured_ = false;
     tx_busy_ = false;
@@ -514,6 +569,11 @@ extern "C" {
 void blimp_usb_irq(void)
 {
     if (g_usb != nullptr) {
+        // Снимок регистров ядра на момент входа в прерывание (диагностика:
+        // boot_test.sh --fault покажет, приходили ли прерывания вообще).
+        blimp::board::g_usb_diag[3] = g_usb->handle().Instance->GINTSTS;
+        blimp::board::g_usb_diag[4] = g_usb->handle().Instance->GINTMSK;
+        diag_bump(blimp::board::g_usb_diag[1], 0U);  // счётчик IRQ
         HAL_PCD_IRQHandler(&g_usb->handle());
     }
 }

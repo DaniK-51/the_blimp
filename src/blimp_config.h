@@ -28,6 +28,13 @@
 #define BLIMP_HSE_HZ 8000000U
 #endif
 
+// LED индикации платы: 1 — active-low (LOW на пине = светодиод ГОРИТ).
+// Проверено наблюдением на Mamba F722 APP: boot_stage_marker оставлял пин
+// LOW — LED «залипался» включённым после морга.
+#ifndef BLIMP_LED_ACTIVE_LOW
+#define BLIMP_LED_ACTIVE_LOW 1
+#endif
+
 #ifndef BLIMP_SYSCLK_HZ
 #define BLIMP_SYSCLK_HZ 216000000U        // TODO: целевая частота ядра (F7: до 216 МГц)
 #endif

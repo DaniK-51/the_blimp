@@ -1,13 +1,23 @@
-/* Линкер-скрипт: STM32F722 (Mamba F722 APP).
+/* Линкер-скрипт: STM32F722 (Mamba F722 APP, MCU STM32F722RET6).
  *
- * TODO: сверить объёмы памяти с конкретной моделью MCU на плате
- * (например, STM32F722RET6: 512K flash, RAM = 64K DTCM + 176K SRAM1 + 16K SRAM2).
- * Здесь под RAM отведена SRAM1; DTCM/SRAM2 подключаем при необходимости.
+ * Карта памяти (сверена 2026-12-03; источники: Betaflight
+ * src/link/stm32_flash_f722.ld для STM32F722RETx, RM0431):
+ *   ITCM RAM   0x00000000  16K
+ *   DTCM RAM   0x20000000  64K   (DMA1/DMA2 НЕ видят — не размещать буферы)
+ *   SRAM1      0x20010000  176K  (AXI; здесь data/bss/стек)
+ *   SRAM2      0x2003C000  16K   (AXI; в резерве)
+ *   RAM заканчивается на 0x20040000!
+ *
+ * Историческая ловушка: ORIGIN был 0x20020000/176K -> _estack = 0x2004C000
+ * (за пределами RAM): первый push уходил в несуществующую память -> BusFault
+ * -> тишина (LED/USB/телеметрия молчат, в DFU не падает). Не возвращать
+ * старые значения; ASSERT ниже ловит повторение.
  */
 
 ENTRY(Reset_Handler)
 
 _estack = ORIGIN(RAM) + LENGTH(RAM);
+ASSERT(_estack <= 0x20040000, "STM32F722: _estack за пределами RAM (0x20040000)")
 
 _Min_Heap_Size  = 0x200;
 _Min_Stack_Size = 0x800;
@@ -15,7 +25,7 @@ _Min_Stack_Size = 0x800;
 MEMORY
 {
   FLASH (rx)  : ORIGIN = 0x08000000, LENGTH = 512K
-  RAM   (xrw) : ORIGIN = 0x20020000, LENGTH = 176K
+  RAM   (xrw) : ORIGIN = 0x20010000, LENGTH = 176K
 }
 
 SECTIONS

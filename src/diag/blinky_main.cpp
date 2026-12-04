@@ -15,7 +15,8 @@
 
 static void delay()
 {
-    for (volatile uint32_t i = 0; i < 4000000U; ++i) {
+    for (volatile uint32_t i = 0; i < 4000000U;) {
+        i = i + 1;
     }
 }
 

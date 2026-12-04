@@ -83,6 +83,22 @@ target_link_options(blimp_fc PRIVATE
 
 target_link_libraries(blimp_fc PRIVATE blimp_core mavlink_c)
 
+# Диагностический blinky: минимальный бинарь БЕЗ HAL/libc (свой стартовый код +
+# прямое мигание пинами). Проверяет гипотезу «код вообще выполняется» на плате.
+add_executable(blimp_blinky
+    ${CMAKE_SOURCE_DIR}/src/diag/startup_min.s
+    ${CMAKE_SOURCE_DIR}/src/diag/blinky_main.cpp
+)
+target_link_options(blimp_blinky PRIVATE
+    -T${LD_SCRIPT}
+    --specs=nano.specs
+    --specs=nosys.specs
+    -Wl,--gc-sections
+)
+add_custom_command(TARGET blimp_blinky POST_BUILD
+    COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:blimp_blinky> ${CMAKE_BINARY_DIR}/blimp_blinky.bin
+    COMMENT "Generating blimp_blinky.bin")
+
 # Артефакты для заливки: .bin/.hex (tools/flash.sh)
 add_custom_command(TARGET blimp_fc POST_BUILD
     COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:blimp_fc> ${CMAKE_BINARY_DIR}/blimp_fc.bin

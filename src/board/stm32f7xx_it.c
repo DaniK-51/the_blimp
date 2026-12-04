@@ -27,3 +27,13 @@ void UART8_IRQHandler(void) { blimp_uart_irq(UART8); }
 extern void blimp_usb_irq(void);
 
 void OTG_FS_IRQHandler(void) { blimp_usb_irq(); }
+
+/* Fault-исключения -> аварийный самодиагноз (board): регистры сбоя в
+ * scratch-сектор flash + уход в DFU; kind кодируется моргами LED0. */
+void Error_Handler(void);
+void blimp_fault(uint32_t kind);  /* extern "C" в board, [[noreturn]] */
+
+void HardFault_Handler(void) { blimp_fault(1); }
+void MemManage_Handler(void) { blimp_fault(2); }
+void BusFault_Handler(void) { blimp_fault(3); }
+void UsageFault_Handler(void) { blimp_fault(4); }

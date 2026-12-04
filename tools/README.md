@@ -108,6 +108,19 @@ python3 tools/fleet web --demo                   # веб-интерфейс т�
 Порты открываются только после изолированной проверки (защита от зомби-портов
 usbipd) — не отключайте это правило.
 
+## 7. Консоль ESP-узла blimpnet — `tools/esp_node.py`
+
+Наша прошивка ESP-узлов (`../esp/`, замена DroneBridge): консоль узла по USB
+(115200). Пока вне fleet — для bring-up и отладки.
+
+```bash
+python3 tools/esp_node.py ports                        # какие порты видно
+python3 tools/esp_node.py -p /dev/ttyACM0 cmd info     # id/роль/канал/аптайм
+python3 tools/esp_node.py -p /dev/ttyACM0 cmd neighbors  # соседи из HELLO
+python3 tools/esp_node.py -p /dev/ttyACM0 smoke 0x0012  # info → neighbors → ping → pong
+python3 tools/esp_node.py -p /dev/ttyACM0 monitor --s 10  # слушать вывод узла
+```
+
 ## Техника безопасности стенда
 
 - Моторы: на стенде без пропеллеров; в прошивке bench-режима арминг отключён.
