@@ -105,6 +105,12 @@ Telemetry sample_telemetry()
     t.uwb_age_ms = 120;
     t.uwb_quality = 88;
     t.uwb_valid = true;
+    t.attitude_rad[0] = 0.125f;
+    t.attitude_rad[1] = -0.5f;
+    t.attitude_rad[2] = 2.75f;
+    t.attitude_rate_rps[0] = 0.01f;
+    t.attitude_rate_rps[1] = -0.02f;
+    t.attitude_rate_rps[2] = 0.03f;
     return t;
 }
 
@@ -300,6 +306,18 @@ TEST(telemetry_encode_parse_back)
     CHECK(uwb.age_ms == 120);
     CHECK(uwb.quality == 88);
     CHECK(uwb.valid == 1);
+
+    // ATTITUDE.
+    CHECK(first_of(c, MAVLINK_MSG_ID_ATTITUDE, &idx));
+    mavlink_attitude_t att = {};
+    mavlink_msg_attitude_decode(&c.msg[idx], &att);
+    CHECK(att.time_boot_ms == 1234);
+    CHECK_NEAR(att.roll, 0.125f, 1e-6);
+    CHECK_NEAR(att.pitch, -0.5f, 1e-6);
+    CHECK_NEAR(att.yaw, 2.75f, 1e-6);
+    CHECK_NEAR(att.rollspeed, 0.01f, 1e-6);
+    CHECK_NEAR(att.pitchspeed, -0.02f, 1e-6);
+    CHECK_NEAR(att.yawspeed, 0.03f, 1e-6);
 }
 
 TEST(telemetry_rate_scheduler_paces_messages)
@@ -309,12 +327,13 @@ TEST(telemetry_rate_scheduler_paces_messages)
     const Captured c = capture(link, t, 0, 2000);
 
     const uint32_t periods[] = {BLIMP_HEARTBEAT_PERIOD_MS, BLIMP_SYS_STATUS_PERIOD_MS,
-                                BLIMP_LOCAL_POSITION_PERIOD_MS, BLIMP_UWB_STATUS_PERIOD_MS};
+                                BLIMP_LOCAL_POSITION_PERIOD_MS, BLIMP_UWB_STATUS_PERIOD_MS,
+                                BLIMP_ATTITUDE_PERIOD_MS};
     const uint32_t msgids[] = {MAVLINK_MSG_ID_HEARTBEAT, MAVLINK_MSG_ID_SYS_STATUS,
                                MAVLINK_MSG_ID_LOCAL_POSITION_NED,
-                               MAVLINK_MSG_ID_BLIMP_UWB_STATUS};
+                               MAVLINK_MSG_ID_BLIMP_UWB_STATUS, MAVLINK_MSG_ID_ATTITUDE};
 
-    for (size_t k = 0; k < 4; ++k) {
+    for (size_t k = 0; k < 5; ++k) {
         size_t count = 0;
         uint32_t last = 0;
         bool first = true;

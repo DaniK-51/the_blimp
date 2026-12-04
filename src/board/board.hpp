@@ -24,6 +24,9 @@ void init();
 // стадии инициализации находится или упала прошивка.
 void led_blink(uint32_t count);
 
+// Пины SPI IMU (SCK/MISO/MOSI — AF, CS — GPIO выход) по blimp_config.h.
+void imu_spi_pins_init();
+
 // Перекинуть состояние LED0 (heartbeat в основном цикле).
 void led_toggle();
 

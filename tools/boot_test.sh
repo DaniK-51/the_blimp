@@ -139,7 +139,7 @@ for bit, name in ((25, "BOR"), (26, "PIN"), (27, "POR"), (28, "SFT(програ�
     if reset_flags & (1 << bit):
         rflags.append(name)
 print(f"источник сброса (RCC->CSR=0x{reset_flags:08X}): " + (" ".join(rflags) if rflags else "—"))
-print(f"stage = {stage}  (11=итерация, 12=телеметрия, 13=после radio write, 14=итерация ок)")
+print(f"stage = {stage}  (1-4: board init, 5-8: драйверы, 10-14: цикл)")
 leg = {"MMFSR": ["IACCVIOL", "DACCVIOL", "MUNSTKERR", "MSTKERR", "MLSPERR", "MMARVALID"],
        "BFSR": ["IBUSERR", "PRECISERR", "IMPRECISERR", "UNSTKERR", "STKERR", "LSPERR", "BFARVALID"],
        "UFSR": ["UNDEFINSTR", "INVSTATE", "INVPC", "NOCP", "STKOF", "UNALIGNED"]}
@@ -150,6 +150,10 @@ for name, val, shift in (("MMFSR", cfsr & 0xFF, 0), ("BFSR", (cfsr >> 8) & 0xFF,
         print(f"{name}: " + " ".join(set_bits))
 if cfsr:
     print(f"CFSR=0x{cfsr:08X}  HFSR=0x{hfsr:08X}  BFAR=0x{bfar:08X}  MMFAR=0x{mmfar:08X}")
+if len(w) > 13 and w[13] not in (0, 0xFFFFFFFF):
+    print(f"fault_pc = 0x{w[13]:08X}  (сверить с build-fw/blimp_fc.map — имена функций)")
+if len(w) > 14 and w[14] not in (0, 0xFFFFFFFF):
+    print(f"fault_lr = 0x{w[14]:08X}")
 
 # [8..12] — диагностика USB прошлого запуска (см. board.hpp, g_usb_diag)
 if len(w) > 12 and w[8] == 0x55534201:

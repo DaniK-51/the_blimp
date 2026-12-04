@@ -87,6 +87,10 @@ struct Telemetry {
     float position_m[3] = {0.0f, 0.0f, 0.0f};
     float velocity_mps[3] = {0.0f, 0.0f, 0.0f};
 
+    // ATTITUDE: ориентация (Эйлер ZYX, рад) и угловые скорости корпуса (рад/с).
+    float attitude_rad[3] = {0.0f, 0.0f, 0.0f};
+    float attitude_rate_rps[3] = {0.0f, 0.0f, 0.0f};
+
     // BLIMP_UWB_STATUS: сырой UWB-сэмпл (диалект).
     uint64_t time_us = 0;
     float uwb_m[3] = {0.0f, 0.0f, 0.0f};
@@ -123,14 +127,17 @@ public:
 
     // Кодирует ровно одно сообщение телеметрии, «должное» по рейт-планировщику
     // (приоритет: COMMAND_ACK → STATUSTEXT → HEARTBEAT → SYS_STATUS →
-    // LOCAL_POSITION_NED → BLIMP_UWB_STATUS; периоды — BLIMP_*_PERIOD_MS в
-    // blimp_config.h). Возвращает число записанных байт (0 — нечего отправлять,
+    // LOCAL_POSITION_NED → BLIMP_UWB_STATUS → ATTITUDE; периоды —
+    // BLIMP_*_PERIOD_MS в blimp_config.h). Возвращает число записанных байт (0 — нечего отправлять,
     // буфер мал либо flow control по radio().txbuf запрещает отправку).
     // Вызывать на каждом тике суперцикла.
     size_t encode_due(uint32_t now_ms, const Telemetry &t, uint8_t *out, size_t cap);
 
 private:
-    enum : uint8_t { kHeartbeat = 0, kSysStatus = 1, kLocalPosition = 2, kUwbStatus = 3, kMsgKinds = 4 };
+    enum : uint8_t {
+        kHeartbeat = 0, kSysStatus = 1, kLocalPosition = 2, kUwbStatus = 3,
+        kAttitude = 4, kMsgKinds = 5
+    };
 
     // Применяет RC_CHANNELS_OVERRIDE к rc_ (ignore/release — прежнее значение).
     void apply_rc_override(const mavlink_rc_channels_override_t &o);
@@ -143,6 +150,7 @@ private:
     size_t encode_heartbeat(const Telemetry &t, uint8_t *out, size_t cap);
     size_t encode_sys_status(const Telemetry &t, uint8_t *out, size_t cap);
     size_t encode_local_position(const Telemetry &t, uint8_t *out, size_t cap);
+    size_t encode_attitude(const Telemetry &t, uint8_t *out, size_t cap);
     size_t encode_uwb_status(const Telemetry &t, uint8_t *out, size_t cap);
     size_t encode_command_ack(uint8_t *out, size_t cap);
     size_t encode_statustext(uint8_t *out, size_t cap);
@@ -161,8 +169,8 @@ private:
     RadioStatus radio_ = {};
 
     // Рейт-планировщик.
-    uint32_t last_ms_[kMsgKinds] = {0, 0, 0, 0};
-    bool sent_[kMsgKinds] = {false, false, false, false};
+    uint32_t last_ms_[kMsgKinds] = {0, 0, 0, 0, 0};
+    bool sent_[kMsgKinds] = {false, false, false, false, false};
 
     // Ответ на последний COMMAND_LONG (один на очередь, без дин. памяти).
     bool ack_pending_ = false;

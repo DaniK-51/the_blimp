@@ -42,6 +42,7 @@ add_executable(blimp_fc
     src/main.cpp
     src/board/board_mamba_f722_app.cpp
     src/board/stm32f7xx_it.c
+    src/drivers/imu_icm42688.cpp
     src/drivers/uart_stm32.cpp
     src/drivers/usb_cdc_stm32.cpp
     ${DEVICE_DIR}/Source/Templates/system_stm32f7xx.c

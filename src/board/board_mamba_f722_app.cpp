@@ -29,6 +29,8 @@ __attribute__((section(".noinit"))) volatile uint32_t g_diag_cfsr;   // реги
 __attribute__((section(".noinit"))) volatile uint32_t g_diag_hfsr;   // (заполняются
 __attribute__((section(".noinit"))) volatile uint32_t g_diag_bfar;   // в обработчике,
 __attribute__((section(".noinit"))) volatile uint32_t g_diag_mmfar;  // переживают сброс)
+__attribute__((section(".noinit"))) volatile uint32_t g_diag_pc;     // PC виновника
+__attribute__((section(".noinit"))) volatile uint32_t g_diag_lr;     // LR из кадра
 
 }  // namespace
 
@@ -39,7 +41,7 @@ __attribute__((section(".noinit"))) volatile uint32_t g_usb_diag[5];
 }  // namespace blimp::board
 
 namespace {
-constexpr uint32_t kDiagBootMagic = 0x44494147UL;  // "DIAG"; | kind в младшем байте
+constexpr uint32_t kDiagBootMagic = 0x44494100UL;  // "DIА" (мл. байт — под kind)
 
 constexpr uint32_t kBootMagicA = 0x424C4944UL;  // "BLID"
 constexpr uint32_t kBootMagicB = ~kBootMagicA;
@@ -299,7 +301,7 @@ void error_led_init()
 // ---- Аварийный самодиагноз: агрегатная запись в scratch-сектор при старте.
 // Сектор 4 (0x08010000, 64K) — ВНЕ образа прошивки (<64K); читается из DFU:
 //   ./tools/boot_test.sh --fault
-// Раскладка (52 байта):
+// Раскладка (56 байт):
 //   [0] магия|kind (0xFFFFFFFF — без аварий); kind: 1..4 = класс fault,
 //       0xF0 = ошибка тактирования, 0xFF = зависание (IWDG)
 //   [1] флаги источника сброса RCC->CSR (POR/BOR/PIN/SFT/IWDG/...)
@@ -307,13 +309,32 @@ void error_led_init()
 //   [3] последняя стадия (diag_stage)
 //   [4..7] CFSR / HFSR / BFAR / MMFAR
 //   [8..12] диагностика USB прошлого запуска (см. board.hpp, g_usb_diag)
+//   [13] PC виновной инструкции (из стека исключения; сверить с blimp_fc.map)
 constexpr uint32_t kFaultScratchAddr = 0x08010000U;
 constexpr uint32_t kFaultMagic = 0xFA017C00U;
+
+// Ожидание flash-операции (erase/program) с закрытием гонки AHB: BSY
+// выставляется НЕ мгновенно после старта (особено на высоких тактах
+// «грязного» старта) — если сразу опросить «BSY == 0», следующая запись
+// уходит в занятый контроллер и ТЕРЯЕТСЯ либо даёт шинную ошибку
+// (IMPRECISERR -> HardFault; ловилось на железе как «в кармане отдельные
+// слова»). Ждём СТАРТ операции (BSY=1), затем ЕЁ завершения (BSY=0).
+void wait_flash_op()
+{
+    uint32_t guard = 0;
+    while ((FLASH->SR & FLASH_SR_BSY) == 0U) {
+        if (++guard > 1000000U) {
+            return;  // старт не виден — выходим, не зависаем
+        }
+    }
+    while ((FLASH->SR & FLASH_SR_BSY) != 0U) {
+    }
+}
 
 void scratch_write(uint32_t kind, uint32_t reset_flags)
 {
     volatile uint32_t *dst = reinterpret_cast<volatile uint32_t *>(kFaultScratchAddr);
-    const uint32_t words[13] = {
+    const uint32_t words[15] = {
         (kind == 0) ? 0xFFFFFFFFU : (kFaultMagic | kind),
         reset_flags,
         g_diag_count,
@@ -327,38 +348,52 @@ void scratch_write(uint32_t kind, uint32_t reset_flags)
         blimp::board::g_usb_diag[2],
         blimp::board::g_usb_diag[3],
         blimp::board::g_usb_diag[4],
+        g_diag_pc,
+        g_diag_lr,
     };
-    FLASH->KEYR = 0x45670123U;  // разблокировка flash (RM0431)
-    FLASH->KEYR = 0xCDEF89ABU;
-    FLASH->SR = FLASH_SR_EOP | FLASH_SR_WRPERR | FLASH_SR_PGAERR |
-                FLASH_SR_PGPERR | FLASH_SR_ERSERR | FLASH_SR_BSY;  // сброс флагов
-    FLASH->CR = FLASH_CR_SER | (4U << FLASH_CR_SNB_Pos);  // стирание сектора 4
-    FLASH->CR |= FLASH_CR_STRT;
-    __DSB();  // запись должна дойти до контроллера до опроса BSY (гонка AHB!)
-    while ((FLASH->SR & FLASH_SR_BSY) != 0U) {
+
+    // Флеш-операции — ТОЛЬКО через штатный HAL-драйвер (HAL_FLASH*): он
+    // соблюдает требуемую последовательность стирания/программирования и
+    // сам дожидается завершения. Сырые записи (наш прежний вариант) на
+    // «грязных» стартах (Go из ROM-загрузчика) стабильно давали шинную
+    // ошибку (IMPRECISERR -> HardFault).
+    if (HAL_FLASH_Unlock() != HAL_OK) {
+        return;
     }
-    FLASH->CR = FLASH_CR_PSIZE_1 | FLASH_CR_PG;  // программирование x32 (PSIZE=10)
+    FLASH_EraseInitTypeDef er = {};
+    er.TypeErase = FLASH_TYPEERASE_SECTORS;
+    er.Sector = FLASH_SECTOR_4;
+    er.NbSectors = 1;
+    er.VoltageRange = FLASH_VOLTAGE_RANGE_3;
+    uint32_t sector_error = 0;
+    if (HAL_FLASHEx_Erase(&er, &sector_error) != HAL_OK) {
+        (void)HAL_FLASH_Lock();
+        return;
+    }
     for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); ++i) {
-        dst[i] = words[i];
-        __DSB();  // без DSB стор может не дойти: BSY ещё не выставлен — и
-        // следующая запись уходит в занятый контроллер и ТЕРЯЕТСЯ (было на железе:
-        // в карман попадали только отдельные слова).
-        while ((FLASH->SR & FLASH_SR_BSY) != 0U) {
+        if (HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD,
+                              kFaultScratchAddr + 4U * i, words[i]) != HAL_OK) {
+            break;
         }
+        (void)dst;  // данные пишутся через HAL, указатель — для читателей
     }
-    FLASH->CR = FLASH_CR_LOCK;
+    (void)HAL_FLASH_Lock();
 }
 
 // ---- Сторожевой таймер + аварийный выход в DFU при зависании ----
 // IWDG нельзя остановить после запуска, поэтому watchdog_init() вызывается
 // ПОСЛЕ boot_diagnostics_check(): сценарий «зависание -> сброс -> выход в DFU»
 // проходит без сторожевого таймера и не сбивает прошивку в DFU посреди записи.
+// Таймаут ≈10 с (было 5): старт при -O0 (медленные busy-wait-морги + init +
+// IRQ перечисления USB) укладывался в 5 с на грани — сторожевой таймер
+// срабатывал ПОСРЕДИ СТАРТА (все карманы показывали «стадия 8» — второй
+// led_blink), а не при реальном зависании.
 void watchdog_init()
 {
     IWDG->KR = 0xCCCCU;  // старт (дальше IWDG не остановить до сброса)
     IWDG->KR = 0x5555U;  // доступ к PR/RLR
     IWDG->PR = 6U;       // делитель /256: LSI 32 кГц / 256 = 125 Гц
-    IWDG->RLR = 625U;    // таймаут ≈ 5 с
+    IWDG->RLR = 1250U;   // таймаут ≈ 10 с
     IWDG->KR = 0xAAAAU;  // перезагрузка счётчика
     while (IWDG->SR != 0U) {
     }
@@ -374,6 +409,19 @@ void boot_diagnostics_check()
 {
     const uint32_t csr = RCC->CSR;
     RCC->CSR |= RCC_CSR_RMVF;  // сброс флагов источника сброса
+
+    // После включения питания .noinit — мусор: обнуляем диагностические
+    // слова, чтобы карман не пугал случайными значениями (count/stage/регистры).
+    if ((csr & RCC_CSR_PORRSTF) != 0U) {
+        g_diag_boot = 0;
+        g_diag_stage = 0;
+        g_diag_count = 0;
+        g_diag_cfsr = 0;
+        g_diag_hfsr = 0;
+        g_diag_bfar = 0;
+        g_diag_mmfar = 0;
+    }
+
     const bool wdg = (csr & RCC_CSR_IWDGRSTF) != 0U;
     const bool faulted = (g_diag_boot & 0xFFFFFF00U) == kDiagBootMagic;
     const uint32_t kind = faulted ? (g_diag_boot & 0xFFU) : (wdg ? 0xFFU : 0U);
@@ -459,6 +507,32 @@ void led_toggle()
     HAL_GPIO_TogglePin(GPIOC, GPIO_PIN_14);
 }
 
+void imu_spi_pins_init()
+{
+    gpio_clock_enable(BLIMP_IMU_SPI_SCK_PORT);
+    gpio_clock_enable(BLIMP_IMU_SPI_MISO_PORT);
+    gpio_clock_enable(BLIMP_IMU_SPI_MOSI_PORT);
+    gpio_clock_enable(BLIMP_IMU_SPI_CS_PORT);
+
+    GPIO_InitTypeDef gpio = {};
+    gpio.Mode = GPIO_MODE_AF_PP;
+    gpio.Pull = GPIO_NOPULL;
+    gpio.Speed = GPIO_SPEED_FREQ_HIGH;
+    gpio.Alternate = BLIMP_IMU_SPI_AF;
+    gpio.Pin = BLIMP_IMU_SPI_SCK_PIN;
+    HAL_GPIO_Init(BLIMP_IMU_SPI_SCK_PORT, &gpio);
+    gpio.Pin = BLIMP_IMU_SPI_MOSI_PIN;
+    HAL_GPIO_Init(BLIMP_IMU_SPI_MOSI_PORT, &gpio);
+    gpio.Pin = BLIMP_IMU_SPI_MISO_PIN;
+    HAL_GPIO_Init(BLIMP_IMU_SPI_MISO_PORT, &gpio);
+
+    // CS — программный, выход, idle HIGH.
+    gpio.Mode = GPIO_MODE_OUTPUT_PP;
+    gpio.Pin = BLIMP_IMU_SPI_CS_PIN;
+    HAL_GPIO_Init(BLIMP_IMU_SPI_CS_PORT, &gpio);
+    HAL_GPIO_WritePin(BLIMP_IMU_SPI_CS_PORT, BLIMP_IMU_SPI_CS_PIN, GPIO_PIN_SET);
+}
+
 void diag_stage(uint32_t stage)
 {
     g_diag_stage = stage;
@@ -510,12 +584,39 @@ __attribute__((constructor)) void boot_stage_marker()
 
 void init()
 {
+    // Гигиена «грязного» старта (AN3156 §5.5, прим. 2): ROM-загрузчик при Go
+    // оставляет ВИСЯЩИЕ USB-прерывания, свой NVIC и ЖИВОЕ USB-ядро (хост
+    // продолжает опрашивать!): внутренний DMA/FIFO ядра шумит на AHB ПОСРЕДИ
+    // наших флеш-операций — шинная ошибка (IMPRECISERR -> HardFault; стабильно
+    // ловилось в scratch_write на Go-стартах). Маскируем NVIC и СБРАСЫВАЕМ
+    // USB-ядро ПЕРВЫМ ДЕЛОМ — до любых инициализаций и flash-записей.
+    for (uint32_t i = 0; i < 8U; ++i) {
+        NVIC->ICER[i] = 0xFFFFFFFFU;
+        NVIC->ICPR[i] = 0xFFFFFFFFU;
+    }
+    __HAL_RCC_USB_OTG_FS_CLK_ENABLE();
+    __HAL_RCC_USB_OTG_FS_FORCE_RESET();
+    __HAL_RCC_USB_OTG_FS_RELEASE_RESET();
+
+    // MPU — ВЫКЛЮЧИТЬ: ROM-загрузчик мог оставить защитные области (например,
+    // на флеш/регистры как «device» — нарушение даёт ровно BusFault/IMPRECISERR,
+    // а не MemManage). У нас MPU не используется.
+    MPU->CTRL = 0;
+    __DSB();
+    __ISB();
+
     // Аварийная диагностика прошлого запуска (fault/тактирование/зависание) —
     // ДО всего, что может зависнуть; до watchdog_init() (см. boot_diagnostics_check).
+    // HAL_Init — ДО диагностики: HAL_FLASH* ждёт завершения по HAL_GetTick.
+    HAL_Init();
+
+    // Маркеры стадий — ПОСЛЕ неё: карман должен нести стадию ПРОШЛОГО запуска.
     boot_diagnostics_check();
+    diag_stage(1);
 
     // Диагностика: если увидели моргание — дошли до инициализации платы.
     led_blink(1);
+    diag_stage(2);
 
     // Отложенный вход в DFU (запрошен до прошлого сброса): прыгаем до HAL_Init.
     if (g_boot_magic_a == kBootMagicA && g_boot_magic_b == kBootMagicB) {
@@ -524,8 +625,9 @@ void init()
         jump_to_system_bootloader();
     }
 
-    HAL_Init();
+    diag_stage(3);
     system_clock_config();
+    diag_stage(4);
 
     // Сторожевой таймер: зависание в любой точке далее -> сброс по IWDG ->
     // на следующем старте boot_diagnostics_check() уводит плату в DFU.
@@ -544,8 +646,11 @@ void init()
     usb_pins_init(BLIMP_USB_DM_PORT, BLIMP_USB_DM_PIN, BLIMP_USB_DP_PORT,
                   BLIMP_USB_DP_PIN, BLIMP_USB_AF);
 
+    // SPI IMU: пины (тактирование периферии — в драйвере imu_icm42688).
+    imu_spi_pins_init();
+
     // TODO: включить тактирование и сконфигурировать пины по blimp_config.h:
-    //   BLIMP_IMU_SPI_* (IMU), BLIMP_DSHOT_* (моторы), BLIMP_BATT_ADC_* (батарея).
+    //   BLIMP_DSHOT_* (моторы), BLIMP_BATT_ADC_* (батарея).
 
     // Стадия: пины готовы.
     led_blink(1);
@@ -576,7 +681,8 @@ extern "C" {
 // делает boot_diagnostics_check() следующего старта (до включения IWDG:
 // остановить его нельзя). Причина читается из 0x08010000 (см. fault_scratch_write).
 // kind: 1=HardFault, 2=MemManage, 3=BusFault, 4=UsageFault.
-extern "C" [[noreturn]] void blimp_fault(uint32_t kind)
+extern "C" [[noreturn]] void blimp_fault(uint32_t kind, uint32_t stacked_pc,
+                                         uint32_t stacked_lr)
 {
     __disable_irq();
     // Регистры сбоя — в .noinit (переживают NVIC_SystemReset); в flash их
@@ -585,6 +691,8 @@ extern "C" [[noreturn]] void blimp_fault(uint32_t kind)
     g_diag_hfsr = SCB->HFSR;
     g_diag_bfar = SCB->BFAR;
     g_diag_mmfar = SCB->MMFAR;
+    g_diag_pc = stacked_pc;  // PC виновной инструкции (из стека исключения)
+    g_diag_lr = stacked_lr;  // LR — цепочка вызовов
     g_diag_boot = kDiagBootMagic | kind;
     __DSB();
     NVIC_SystemReset();

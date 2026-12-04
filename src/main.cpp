@@ -18,6 +18,7 @@
 #include "core/failsafe/failsafe.hpp"
 #include "core/mavlink/link.hpp"
 #include "core/mixer/mixer.hpp"
+#include "drivers/imu_icm42688.hpp"
 #include "drivers/uart_stm32.hpp"
 #include "drivers/usb_cdc_stm32.hpp"
 
@@ -39,6 +40,7 @@ constexpr size_t kRcYaw = 3;
 // health — что сейчас исправно (флаги ошибок драйверов/связи).
 constexpr uint32_t kSensorRc = MAV_SYS_STATUS_SENSOR_RC_RECEIVER;
 constexpr uint32_t kSensorUwb = MAV_SYS_STATUS_SENSOR_VISION_POSITION;
+constexpr uint32_t kSensorImu = MAV_SYS_STATUS_SENSOR_3D_GYRO | MAV_SYS_STATUS_SENSOR_3D_ACCEL;
 
 blimp::estimator::Estimator estimator;
 blimp::control::Controller controller;
@@ -48,6 +50,7 @@ blimp::control::Setpoint setpoint;
 blimp::mavlink::Link link;
 blimp::drivers::Stm32Uart radio_uart(BLIMP_RADIO_UART, BLIMP_RADIO_UART_BAUD);
 blimp::drivers::UsbCdc usb_cdc;
+blimp::drivers::Icm42688 imu;
 
 }  // namespace
 
@@ -71,11 +74,20 @@ int main()
     link.log_status(usb_ok ? MAV_SEVERITY_INFO : MAV_SEVERITY_ERROR,
                     usb_ok ? "usb cdc: ok" : "usb cdc: FAIL");
 
+    // IMU (ICM-42688-P): ориентация в estimator и телеметрии. Не фатально:
+    // без IMU ориентации нет, остальное работает.
+    const bool imu_ok = imu.init();
+    link.log_status(imu_ok ? MAV_SEVERITY_INFO : MAV_SEVERITY_ERROR,
+                    imu_ok ? "imu icm42688: ok" : "imu icm42688: FAIL");
+
     // Стадия: драйверы инициализированы (итого 5 моргов до этого места).
     // Далее — heartbeat: мигаем 2 Гц в основном цикле.
     blimp::board::diag_stage(8);
     blimp::board::led_blink(1);
 
+    // Старт завершён — свежий бюджет сторожевого таймера перед циклом
+    // (старт медленный: -O0 + морги + перечисление USB — см. watchdog_init).
+    blimp::board::watchdog_kick();
     blimp::board::diag_stage(10);  // цикл стартует
 
     uint32_t last_ms = HAL_GetTick();
@@ -131,8 +143,12 @@ int main()
             blimp::board::reboot();
         }
 
-        // 2. Оценка состояния: estimator.predict(imu, dt_s) TODO.
+        // 2. Оценка состояния: IMU -> ориентация (predict).
         //    TODO: estimator.update_uwb() от ESP-моста (UWB-позиция).
+        blimp::estimator::ImuSample imu_sample;
+        if (imu_ok && imu.read(imu_sample)) {
+            estimator.predict(imu_sample, dt_s);
+        }
 
         // 3. Безопасность.
         const bool rc_ok = have_rc && (now_ms - last_rc_ms) < BLIMP_RC_TIMEOUT_MS;
@@ -153,10 +169,12 @@ int main()
         tlm.battery_mv = 0;     // TODO: ADC батареи
         tlm.time_boot_ms = now_ms;
         tlm.time_us = static_cast<uint64_t>(now_ms) * 1000ULL;
-        // Флаги ошибок: radio/RC — по факту работы радио, UWB — по оценщику.
-        tlm.sensors_present = kSensorRc | kSensorUwb;
-        tlm.sensors_enabled = kSensorRc | kSensorUwb;
+        // Флаги ошибок: radio/RC — по факту работы радио, IMU — по датчику,
+        // UWB — по оценщику.
+        tlm.sensors_present = kSensorRc | kSensorImu | kSensorUwb;
+        tlm.sensors_enabled = kSensorRc | kSensorImu | kSensorUwb;
         tlm.sensors_health = (radio_ok && rc_ok ? kSensorRc : 0U) |
+                             (imu_ok ? kSensorImu : 0U) |
                              (estimator.state().uwb_valid ? kSensorUwb : 0U);
         for (size_t i = 0; i < 3; ++i) {
             tlm.position_m[i] = estimator.state().position_m[i];
@@ -167,6 +185,13 @@ int main()
         tlm.uwb_age_ms = 0;
         tlm.uwb_quality = estimator.state().uwb_valid ? 100 : 0;
         tlm.uwb_valid = estimator.state().uwb_valid;
+        // Ориентация (Эйлер) + угловые скорости корпуса из IMU.
+        tlm.attitude_rad[0] = estimator.state().attitude.roll_rad;
+        tlm.attitude_rad[1] = estimator.state().attitude.pitch_rad;
+        tlm.attitude_rad[2] = estimator.state().attitude.yaw_rad;
+        for (size_t i = 0; i < 3; ++i) {
+            tlm.attitude_rate_rps[i] = imu_sample.gyro_rps[i];
+        }
 
         uint8_t tx_buf[blimp::mavlink::kMaxFrameLen];
         const size_t tx_n = link.encode_due(now_ms, tlm, tx_buf, sizeof(tx_buf));

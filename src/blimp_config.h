@@ -150,6 +150,10 @@
 #ifndef BLIMP_LOCAL_POSITION_PERIOD_MS
 #define BLIMP_LOCAL_POSITION_PERIOD_MS 100U
 #endif
+
+#ifndef BLIMP_ATTITUDE_PERIOD_MS
+#define BLIMP_ATTITUDE_PERIOD_MS 100U
+#endif
 #ifndef BLIMP_UWB_STATUS_PERIOD_MS
 #define BLIMP_UWB_STATUS_PERIOD_MS 100U
 #endif
@@ -166,7 +170,16 @@
 #endif
 
 /* ==================== SPI: IMU ==================== */
-// TODO: пины/SPI — заглушки. Тип IMU определяет драйвер.
+// IMU: ICM-42688-P на SPI1 (Mamba F722 APP / MAMBAF722_2022B).
+// Пины: SCK PA5, MISO PA6, MOSI PA7 (AF5), CS PA4 (программный).
+// Ориентация датчика: Betaflight GYRO_1_ALIGN = ALIGN_CW270_DEG.
+
+#ifndef BLIMP_IMU_SPI_AF
+#define BLIMP_IMU_SPI_AF GPIO_AF5_SPI1
+#endif
+#ifndef BLIMP_IMU_ALIGN_CW_DEG
+#define BLIMP_IMU_ALIGN_CW_DEG 270
+#endif
 
 #ifndef BLIMP_IMU_SPI
 #define BLIMP_IMU_SPI SPI1

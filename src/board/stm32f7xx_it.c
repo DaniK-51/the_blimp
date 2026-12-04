@@ -28,12 +28,38 @@ extern void blimp_usb_irq(void);
 
 void OTG_FS_IRQHandler(void) { blimp_usb_irq(); }
 
-/* Fault-исключения -> аварийный самодиагноз (board): регистры сбоя в
- * scratch-сектор flash + уход в DFU; kind кодируется моргами LED0. */
+/* Fault-исключения -> аварийный самодиагноз (board): регистры сбоя + PC
+ * виновной инструкции в scratch-сектор flash + уход в DFU; kind кодируется
+ * моргами LED0. Обработчики naked: PC лежит в кадре исключения по смещению
+ * 24 (R0-R3, R12, LR, PC, xPSR) — передаётся в blimp_fault для кармана. */
 void Error_Handler(void);
-void blimp_fault(uint32_t kind);  /* extern "C" в board, [[noreturn]] */
+void blimp_fault(uint32_t kind, uint32_t stacked_pc, uint32_t stacked_lr);
 
-void HardFault_Handler(void) { blimp_fault(1); }
-void MemManage_Handler(void) { blimp_fault(2); }
-void BusFault_Handler(void) { blimp_fault(3); }
-void UsageFault_Handler(void) { blimp_fault(4); }
+__attribute__((naked)) void HardFault_Handler(void)
+{
+    __asm volatile("movs r0, #1\n"
+                   "ldr r1, [sp, #24]\n"  // PC виновника
+                   "ldr r2, [sp, #20]\n"  // LR (цепочка вызовов)
+                   "b blimp_fault\n");
+}
+__attribute__((naked)) void MemManage_Handler(void)
+{
+    __asm volatile("movs r0, #2\n"
+                   "ldr r1, [sp, #24]\n"
+                   "ldr r2, [sp, #20]\n"
+                   "b blimp_fault\n");
+}
+__attribute__((naked)) void BusFault_Handler(void)
+{
+    __asm volatile("movs r0, #3\n"
+                   "ldr r1, [sp, #24]\n"
+                   "ldr r2, [sp, #20]\n"
+                   "b blimp_fault\n");
+}
+__attribute__((naked)) void UsageFault_Handler(void)
+{
+    __asm volatile("movs r0, #4\n"
+                   "ldr r1, [sp, #24]\n"
+                   "ldr r2, [sp, #20]\n"
+                   "b blimp_fault\n");
+}
