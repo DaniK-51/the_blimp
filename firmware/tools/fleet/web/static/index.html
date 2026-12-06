@@ -1,0 +1,698 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>fleet — сеть ESP-точек</title>
+<style>
+  :root {
+    --bg: #12161c; --panel: #1b222c; --panel2: #212a36; --line: #2d3846;
+    --text: #dbe4ee; --muted: #8fa1b3; --accent: #4db2ff; --ok: #46c98a;
+    --bad: #e0645c; --warn: #e0b64c;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 14px/1.45 "Segoe UI", system-ui, sans-serif; }
+  header { display: flex; align-items: center; gap: 14px; padding: 10px 18px;
+           background: var(--panel); border-bottom: 1px solid var(--line);
+           position: sticky; top: 0; z-index: 5; }
+  header h1 { margin: 0; font-size: 18px; letter-spacing: 1px; }
+  header h1 .blink { color: var(--accent); }
+  .badge { padding: 2px 10px; border-radius: 10px; font-size: 12px;
+           background: var(--panel2); border: 1px solid var(--line); }
+  nav { display: flex; gap: 6px; margin-left: auto; flex-wrap: wrap; }
+  nav button { background: var(--panel2); color: var(--muted); border: 1px solid var(--line);
+               padding: 7px 14px; border-radius: 6px; cursor: pointer; font-size: 14px; }
+  nav button.active { color: var(--text); border-color: var(--accent); }
+  main { padding: 16px 18px 40px; max-width: 1100px; margin: 0 auto; }
+  section.tab { display: none; }
+  section.tab.active { display: block; }
+  h2 { font-size: 16px; margin: 18px 0 10px; }
+  h3 { font-size: 14px; margin: 14px 0 8px; color: var(--muted); }
+  .panel { background: var(--panel); border: 1px solid var(--line);
+           border-radius: 8px; padding: 14px; margin-bottom: 14px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 600; }
+  tr:last-child td { border-bottom: none; }
+  .ok { color: var(--ok); } .bad { color: var(--bad); } .warn { color: var(--warn); }
+  .muted { color: var(--muted); }
+  button.act { background: var(--accent); color: #08121c; border: none;
+               padding: 8px 16px; border-radius: 6px; cursor: pointer; font-weight: 600; }
+  button.act.secondary { background: var(--panel2); color: var(--text);
+                         border: 1px solid var(--line); }
+  button.act:disabled { opacity: 0.5; cursor: default; }
+  input, select { background: var(--panel2); color: var(--text);
+                  border: 1px solid var(--line); border-radius: 5px;
+                  padding: 6px 8px; font-size: 13px; }
+  input:focus, select:focus { outline: none; border-color: var(--accent); }
+  label.small { font-size: 12px; color: var(--muted); display: block; margin-bottom: 2px; }
+  pre.log { background: #0d1117; border: 1px solid var(--line); border-radius: 6px;
+            padding: 10px 12px; min-height: 90px; max-height: 320px; overflow: auto;
+            white-space: pre-wrap; font: 12px/1.5 "Cascadia Mono", Consolas, monospace; }
+  .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: end; }
+  .row > div { display: flex; flex-direction: column; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+          gap: 10px 16px; }
+  .field label { font-size: 12px; color: var(--muted); display: block; margin-bottom: 2px; }
+  .field input, .field select { width: 100%; }
+  .field .hint { font-size: 11px; color: var(--muted); margin-top: 2px; }
+  .groupbox { border: 1px solid var(--line); border-radius: 7px; padding: 10px 12px;
+              margin-bottom: 10px; }
+  .groupbox legend { color: var(--accent); font-size: 12px; padding: 0 6px; }
+  .pill { display: inline-block; padding: 1px 8px; border-radius: 9px; font-size: 11px;
+          border: 1px solid var(--line); }
+  .pill.up { color: var(--ok); border-color: var(--ok); }
+  .pill.down { color: var(--bad); border-color: var(--bad); }
+  .statcards { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+  .statcard { background: var(--panel2); border: 1px solid var(--line);
+              border-radius: 7px; padding: 8px 14px; min-width: 110px; }
+  .statcard .v { font-size: 18px; font-weight: 600; }
+  .statcard .k { font-size: 11px; color: var(--muted); }
+  .columns { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  @media (max-width: 800px) { .columns { grid-template-columns: 1fr; } }
+  #console-out { min-height: 200px; }
+  .cmdline { display: flex; gap: 8px; margin-bottom: 8px; }
+  .cmdline input { flex: 1; font-family: Consolas, monospace; }
+</style>
+</head>
+<body>
+<header>
+  <h1>fleet<span class="blink">.</span>web</h1>
+  <span id="mode-badge" class="badge">…</span>
+  <span id="status-note" class="muted"></span>
+  <nav>
+    <button data-tab="dashboard" class="active">Дашборд</button>
+    <button data-tab="node">Узел</button>
+    <button data-tab="monitor">Монитор</button>
+    <button data-tab="linktest">Link test</button>
+    <button data-tab="console">Консоль</button>
+  </nav>
+</header>
+
+<main>
+
+<!-- ============================ Дашборд ============================ -->
+<section id="tab-dashboard" class="tab active">
+  <div class="panel">
+    <div class="row" style="justify-content: space-between">
+      <h2 style="margin:0">Узлы сети</h2>
+      <div class="row">
+        <button class="act" id="btn-refresh" onclick="refreshNodes()">Обновить</button>
+      </div>
+    </div>
+    <table id="nodes-table">
+      <thead><tr>
+        <th>Имя</th><th>Статус</th><th>Чип</th><th>MAC</th><th>Прошивка</th>
+        <th>Режим</th><th>Proto</th><th>Baud</th><th></th>
+      </tr></thead>
+      <tbody></tbody>
+    </table>
+    <div class="muted" id="nodes-empty" style="display:none">
+      узлов нет — нажмите «Обновить» (опрос через esptool/HTTP)</div>
+  </div>
+  <div class="panel">
+    <h3>Команда узлу (blimpnet)</h3>
+    <div class="row">
+      <select id="nc-target"></select>
+      <input id="nc-cmd" placeholder="info / stats / neighbors / ping 0x0011 ..." size="42"
+             onkeydown="if(event.key==='Enter')runNodeCmd()">
+      <button class="act" onclick="runNodeCmd()">Выполнить</button>
+    </div>
+    <pre class="log" id="nc-out" style="display:none"></pre>
+  </div>
+  <div class="panel">
+    <h3>лог обновления</h3>
+    <pre class="log" id="dash-log">—</pre>
+  </div>
+</section>
+
+<!-- ============================ Узел ============================ -->
+<section id="tab-node" class="tab">
+  <div class="panel">
+    <div class="row">
+      <div>
+        <label class="small">Узел</label>
+        <select id="node-select" onchange="loadNodeDetail()"></select>
+      </div>
+      <div>
+        <label class="small">Прошивка (каталог / «dronebridge»)</label>
+        <input id="flash-fw" value="dronebridge" size="22">
+      </div>
+      <div>
+        <label class="small">&nbsp;</label>
+        <label style="font-size:13px"><input type="checkbox" id="flash-provision" checked>
+          provision после прошивки</label>
+      </div>
+      <button class="act" id="btn-flash" onclick="runFlash()">Flash</button>
+      <button class="act secondary" id="btn-provision" onclick="runProvision()">Provision</button>
+    </div>
+    <div id="node-meta" class="muted" style="margin-top:10px">—</div>
+  </div>
+
+  <div class="panel">
+    <h3>Конфигурация (NVS, namespace «settings»)</h3>
+    <div id="settings-form"><span class="muted">выберите узел</span></div>
+  </div>
+
+  <div class="panel">
+    <h3>лог операции (стрим)</h3>
+    <pre class="log" id="node-log">—</pre>
+  </div>
+</section>
+
+<!-- ============================ Монитор ============================ -->
+<section id="tab-monitor" class="tab">
+  <div class="panel">
+    <div class="row">
+      <div>
+        <label class="small">Узел</label>
+        <select id="monitor-select"></select>
+      </div>
+      <button class="act" id="btn-mon-start" onclick="startMonitor()">Старт</button>
+      <button class="act secondary" id="btn-mon-stop" onclick="stopMonitor()">Стоп</button>
+      <span id="mon-state" class="muted">монитор не запущен</span>
+    </div>
+  </div>
+  <div class="panel">
+    <div class="statcards" id="mon-cards"></div>
+    <div class="columns">
+      <div>
+        <h3>MAVLink — типы сообщений</h3>
+        <table id="mon-mav"><tbody></tbody></table>
+      </div>
+      <div>
+        <h3>CRSF — фреймы</h3>
+        <table id="mon-crsf"><tbody></tbody></table>
+        <h3>CRSF Link Statistics</h3>
+        <div id="mon-link" class="muted">—</div>
+      </div>
+    </div>
+    <h3>Последние значения телеметрии</h3>
+    <table id="mon-telemetry">
+      <thead><tr><th>Сообщение</th><th>Значения</th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+</section>
+
+<!-- ============================ Link test ============================ -->
+<section id="tab-linktest" class="tab">
+  <div class="panel">
+    <div class="row">
+      <div><label class="small">Узел A</label>
+        <input id="lt-a" list="nodes-list" value="gnd" size="14"></div>
+      <div><label class="small">Узел B</label>
+        <input id="lt-b" list="nodes-list" value="air1" size="14"></div>
+      <div><label class="small">Кадров</label>
+        <input id="lt-frames" type="number" value="50" min="1" max="1000" size="5"></div>
+      <div><label class="small">Пауза, мс</label>
+        <input id="lt-gap" type="number" value="20" min="0" size="5"></div>
+      <button class="act" id="btn-lt" onclick="runLinkTest()">Запустить A↔B</button>
+    </div>
+    <datalist id="nodes-list"></datalist>
+  </div>
+  <div class="panel">
+    <h3>результат</h3>
+    <div id="lt-result"><span class="muted">—</span></div>
+  </div>
+  <div class="panel">
+    <h3>лог</h3>
+    <pre class="log" id="lt-log">—</pre>
+  </div>
+</section>
+
+<!-- ============================ Консоль ============================ -->
+<section id="tab-console" class="tab">
+  <div class="panel">
+    <div class="cmdline">
+      <input id="console-input" placeholder="например: discover gnd  |  cmd gnd raw fd01 --hex  |  doctor"
+             onkeydown="if(event.key==='Enter') runConsole()">
+      <button class="act" onclick="runConsole()">Выполнить</button>
+    </div>
+    <div class="row" style="margin-bottom:8px">
+      <button class="act secondary" onclick="consoleQuick('doctor')">doctor</button>
+      <button class="act secondary" onclick="consoleQuick('discover --all')">discover --all</button>
+      <button class="act secondary" onclick="consoleQuick('cmd gnd raw fd0102 --hex')">cmd raw (hex)</button>
+      <button class="act secondary" onclick="consoleQuick('help')">help</button>
+    </div>
+    <pre class="log" id="console-out">$ fleet web — консоль команд (discover / doctor / cmd)
+</pre>
+  </div>
+</section>
+
+</main>
+
+<script>
+"use strict";
+
+// ---------------------------------------------------------------- helpers
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g,
+  (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+async function api(path, body) {
+  const opts = body === undefined ? {} : {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(body),
+  };
+  const resp = await fetch(path, opts);
+  let data;
+  try { data = await resp.json(); }
+  catch (e) { throw new Error("не JSON в ответе сервера (" + resp.status + ")"); }
+  if (!data.ok) throw new Error(data.error || ("HTTP " + resp.status));
+  return data;
+}
+
+function logLine(el, line) {
+  if (el.textContent === "—") el.textContent = "";
+  el.textContent += line + "\n";
+  el.scrollTop = el.scrollHeight;
+}
+
+// ---------------------------------------------------------------- tabs
+
+document.querySelectorAll("nav button").forEach((btn) => {
+  btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+});
+
+function switchTab(name) {
+  document.querySelectorAll("nav button").forEach(
+    (b) => b.classList.toggle("active", b.dataset.tab === name));
+  document.querySelectorAll("section.tab").forEach(
+    (s) => s.classList.toggle("active", s.id === "tab-" + name));
+  if (name === "monitor" && monTimer) renderMonitor();
+}
+
+// ---------------------------------------------------------------- статус/узлы
+
+let nodesCache = [];
+
+async function loadStatus() {
+  try {
+    const st = await api("/api/status");
+    const badge = $("mode-badge");
+    badge.textContent = "реальные узлы";
+    $("status-note").textContent = "узлов в реестре: " + st.nodes_registered;
+  } catch (e) {
+    $("status-note").textContent = "ошибка: " + e.message;
+  }
+}
+
+function nodeRow(n) {
+  const status = n.online
+    ? '<span class="pill up">онлайн</span>'
+    : '<span class="pill down">офлайн</span>';
+  const link = n.link === "espnow"
+    ? '<span class="pill">эфир</span>'
+    : '<span class="pill">USB</span>';
+  const errs = (n.errors && n.errors.length)
+    ? '<div class="muted" style="font-size:11px">' + esc(n.errors.join("; ")) + "</div>" : "";
+  const where = n.port
+    ? esc(n.port)
+    : "эфир через " + esc(n.via || "?") + (n.hops != null ? " · hops " + n.hops : "");
+  const nid = n.node_id != null
+    ? "<div class='muted' style='font-size:11px'>node 0x" +
+      n.node_id.toString(16).padStart(4, "0") + "</div>" : "";
+  const cfg = n.node_id != null
+    ? '<button class="act secondary" onclick="pickNodeCmd(\'' + esc(n.name) +
+      "')\">консоль</button>"
+    : (n.port
+        ? '<button class="act secondary" onclick="openNode(\'' + esc(n.name) +
+          "')\">настроить</button>"
+        : '<span class="muted" style="font-size:11px">—</span>');
+  return "<tr>" +
+    "<td><b>" + esc(n.name) + "</b><div class='muted' style='font-size:11px'>" +
+      where + "</div>" + nid + "</td>" +
+    "<td>" + status + " " + link + errs + "</td>" +
+    "<td>" + esc(n.chip || "—") +
+      (n.chip_id ? "<div class='muted' style='font-size:11px'>" + esc(n.chip_id) + "</div>" : "") +
+    "</td>" +
+    "<td>" + esc(n.mac || "—") + "</td>" +
+    "<td>" + esc(n.firmware || "—") + "</td>" +
+    "<td>" + esc(n.mode || "—") + "</td>" +
+    "<td>" + esc(n.proto || "—") + "</td>" +
+    "<td>" + esc(n.baud ?? "—") + "</td>" +
+    "<td>" + cfg + "</td>" +
+    "</tr>";
+}
+
+async function loadNodes() {
+  try {
+    const data = await api("/api/nodes");
+    nodesCache = data.nodes || [];
+    const tbody = document.querySelector("#nodes-table tbody");
+    tbody.innerHTML = nodesCache.map(nodeRow).join("");
+    $("nodes-empty").style.display = nodesCache.length ? "none" : "block";
+    fillNodeSelects();
+  } catch (e) {
+    $("nodes-empty").textContent = "ошибка: " + e.message;
+    $("nodes-empty").style.display = "block";
+  }
+}
+
+function fillNodeSelects() {
+  // Действия (flash/monitor/линк-тест) — только для узлов с COM-портом;
+  // узлы «по эфиру» в дашборде видны, но управляются через своего соседа.
+  const ported = nodesCache.filter((n) => n.port);
+  const opts = ported.map(
+    (n) => '<option value="' + esc(n.name) + '">' + esc(n.name) +
+           " (" + esc(n.port) + ")</option>").join("");
+  for (const id of ["node-select", "monitor-select"]) {
+    const sel = $(id);
+    const prev = sel.value;
+    sel.innerHTML = opts;
+    if (prev) sel.value = prev;
+  }
+  $("nodes-list").innerHTML = ported.map(
+    (n) => '<option value="' + esc(n.name) + '">').join("");
+  // Цели команд — узлы на прошивке blimpnet (в т.ч. «по эфиру»).
+  $("nc-target").innerHTML = nodesCache.filter((n) => n.node_id != null).map(
+    (n) => '<option value="' + esc(n.name) + '">' + esc(n.name) +
+           (n.port ? "" : " (эфир)") + "</option>").join("");
+}
+
+function pickNodeCmd(name) {
+  $("nc-target").value = name;
+  $("nc-cmd").focus();
+}
+
+async function runNodeCmd() {
+  const target = $("nc-target").value;
+  const command = $("nc-cmd").value.trim();
+  const out = $("nc-out");
+  out.style.display = "block";
+  if (!target || !command) {
+    out.textContent = "выберите узел и введите команду";
+    return;
+  }
+  out.textContent = "выполняю...";
+  try {
+    const r = await api("/api/nodecmd", {target: target, command: command});
+    out.textContent = (r.lines || []).join("\n") || "(пусто)";
+  } catch (e) {
+    out.textContent = "ошибка: " + e.message;
+  }
+}
+
+async function refreshNodes() {
+  const btn = $("btn-refresh");
+  btn.disabled = true;
+  const log = $("dash-log");
+  log.textContent = "—";
+  try {
+    const { job } = await api("/api/nodes/refresh", {});
+    await watchJob(job, log, async () => { await loadNodes(); });
+  } catch (e) {
+    logLine(log, "ошибка: " + e.message);
+  }
+  btn.disabled = false;
+}
+
+// ---------------------------------------------------------------- работы (jobs)
+
+async function watchJob(jobId, logEl, onDone) {
+  let after = 0;
+  for (;;) {
+    const st = await api("/api/jobs/" + encodeURIComponent(jobId) + "?after=" + after);
+    (st.log || []).forEach((line) => logLine(logEl, line));
+    after = st.after;
+    if (st.status !== "running") {
+      if (st.status === "error" && st.result && st.result.error)
+        logLine(logEl, "! " + st.result.error);
+      if (onDone) await onDone(st.result || {}, st.status);
+      return st;
+    }
+    await new Promise((r) => setTimeout(r, 300));
+  }
+}
+
+// ---------------------------------------------------------------- узел (форма)
+
+let paramSpecs = null;
+
+async function loadParams() {
+  if (paramSpecs) return paramSpecs;
+  const data = await api("/api/params");
+  paramSpecs = data.params;
+  return paramSpecs;
+}
+
+function fieldHtml(spec, value) {
+  const id = "f-" + spec.key;
+  let input;
+  const hint = spec.mav_name ? spec.mav_name + " · " : "";
+  const range = spec.encoding === "string"
+    ? "len " + spec.min + ".." + spec.max
+    : spec.min + ".." + spec.max;
+  if (spec.options) {
+    const cur = (value ?? spec.default);
+    input = '<select id="' + id + '" data-key="' + spec.key + '">' +
+      spec.options.map((o) =>
+        '<option value="' + o.value + '"' +
+        (Number(cur) === o.value ? " selected" : "") + ">" +
+        o.value + " — " + esc(o.name) + "</option>").join("") + "</select>";
+  } else if (spec.secret) {
+    input = '<input id="' + id + '" data-key="' + spec.key +
+      '" type="password" value="" placeholder="скрыто — оставить пусто, чтобы не менять" autocomplete="off">';
+  } else if (spec.encoding === "string") {
+    input = '<input id="' + id + '" data-key="' + spec.key +
+      '" value="' + esc(value ?? spec.default ?? "") + '">';
+  } else {
+    input = '<input id="' + id + '" data-key="' + spec.key +
+      '" type="number" min="' + spec.min + '" max="' + spec.max +
+      '" value="' + esc(value ?? spec.default ?? "") + '">';
+  }
+  return '<div class="field"><label for="' + id + '" title="' +
+    esc(spec.key + " (" + spec.encoding + ")") + '">' + esc(spec.key) + "</label>" +
+    input + '<div class="hint">' + esc(hint + range) + "</div></div>";
+}
+
+async function loadNodeDetail() {
+  const target = $("node-select").value;
+  if (!target) return;
+  const [specs, detail] = await Promise.all([loadParams(),
+    api("/api/node?target=" + encodeURIComponent(target))]);
+  const node = detail.node;
+  $("node-meta").innerHTML =
+    "<b>" + esc(node.name) + "</b> (" + esc(node.port) + ") · " +
+    esc(node.chip || "чип не определён") +
+    (node.mac ? " · MAC " + esc(node.mac) : "") +
+    (node.firmware ? " · прошивка " + esc(node.firmware) : "") +
+    (node.errors && node.errors.length
+      ? ' · <span class="bad">' + esc(node.errors.join("; ")) + "</span>" : "");
+  const groups = {};
+  specs.forEach((s) => { (groups[s.group] = groups[s.group] || []).push(s); });
+  const settings = node.settings || {};
+  $("settings-form").innerHTML = Object.entries(groups).map(([group, list]) =>
+    '<fieldset class="groupbox"><legend>' + esc(group) + "</legend>" +
+    '<div class="grid">' +
+    list.map((s) => fieldHtml(s, settings[s.key])).join("") +
+    "</div></fieldset>").join("");
+}
+
+function collectForm() {
+  const out = {};
+  document.querySelectorAll("#settings-form [data-key]").forEach((el) => {
+    const spec = paramSpecs.find((s) => s.key === el.dataset.key);
+    if (spec && spec.secret && el.value === "") return; // не менять
+    out[el.dataset.key] = el.value;
+  });
+  return out;
+}
+
+function openNode(name) {
+  switchTab("node");
+  $("node-select").value = name;
+  loadNodeDetail();
+}
+
+async function runFlash() {
+  const target = $("node-select").value;
+  if (!target) return;
+  const log = $("node-log");
+  log.textContent = "—";
+  $("btn-flash").disabled = $("btn-provision").disabled = true;
+  try {
+    const { job } = await api("/api/jobs", {
+      kind: "flash", target, fw: $("flash-fw").value,
+      provision: $("flash-provision").checked,
+    });
+    await watchJob(job, log);
+  } catch (e) { logLine(log, "ошибка: " + e.message); }
+  $("btn-flash").disabled = $("btn-provision").disabled = false;
+}
+
+async function runProvision() {
+  const target = $("node-select").value;
+  if (!target) return;
+  const log = $("node-log");
+  log.textContent = "—";
+  $("btn-flash").disabled = $("btn-provision").disabled = true;
+  try {
+    const { job } = await api("/api/jobs", {
+      kind: "provision", target, settings: collectForm(),
+    });
+    await watchJob(job, log);
+  } catch (e) { logLine(log, "ошибка: " + e.message); }
+  $("btn-flash").disabled = $("btn-provision").disabled = false;
+}
+
+// ---------------------------------------------------------------- монитор
+
+let monTimer = null;
+
+async function startMonitor() {
+  const target = $("monitor-select").value;
+  if (!target) return;
+  try {
+    await api("/api/monitor/start", { target });
+  } catch (e) {
+    $("mon-state").textContent = "ошибка: " + e.message;
+    return;
+  }
+  $("mon-state").textContent = "снимаю трафик с " + target + "…";
+  if (monTimer) clearInterval(monTimer);
+  monTimer = setInterval(pollMonitor, 1000);
+  pollMonitor();
+}
+
+async function stopMonitor() {
+  try { await api("/api/monitor/stop", {}); } catch (e) { /* уже остановлен */ }
+  if (monTimer) { clearInterval(monTimer); monTimer = null; }
+  $("mon-state").textContent = "монитор остановлен";
+}
+
+async function pollMonitor() {
+  try { renderMonitor(await api("/api/monitor/state")); }
+  catch (e) { $("mon-state").textContent = "ошибка: " + e.message; }
+}
+
+function fmtVals(values) {
+  return Object.entries(values).map(([k, v]) => {
+    const num = typeof v === "number" ? v : NaN;
+    const shown = Number.isFinite(num)
+      ? (Number.isInteger(num) ? String(num) : num.toFixed(2))
+      : String(v);
+    return '<span class="muted">' + esc(k) + "</span>=" + esc(shown);
+  }).join("  ");
+}
+
+function renderMonitor(st) {
+  if (!st) return;
+  $("mon-state").innerHTML = st.running
+    ? '<span class="ok">● идёт съём</span> — ' + esc(st.target || "")
+    : '<span class="muted">монитор не запущен</span>' +
+      (st.error ? ' <span class="bad">' + esc(st.error) + "</span>" : "");
+  $("mon-cards").innerHTML = [
+    ["байт всего", st.bytes_total], ["Б/с", st.bytes_per_sec],
+    ["MAVLink кадров", Object.values(st.mav_frames || {}).reduce((a, b) => a + b, 0)],
+    ["CRSF фреймов", Object.values(st.crsf_frames || {}).reduce((a, b) => a + b, 0)],
+    ["ошибок CRC", (st.mav_bad_crc || 0) + (st.crsf_bad_crc || 0)],
+    ["секунд", st.elapsed],
+  ].map(([k, v]) =>
+    '<div class="statcard"><div class="v">' + esc(v ?? "—") +
+    '</div><div class="k">' + esc(k) + "</div></div>").join("");
+
+  const mavRows = Object.entries(st.mav_frames || {});
+  document.querySelector("#mon-mav tbody").innerHTML = mavRows.length
+    ? mavRows.map(([k, v]) => "<tr><td>" + esc(k) + "</td><td>" + v + "</td></tr>").join("")
+    : '<tr><td class="muted">кадров нет</td></tr>';
+  const crsfRows = Object.entries(st.crsf_frames || {});
+  document.querySelector("#mon-crsf tbody").innerHTML = crsfRows.length
+    ? crsfRows.map(([k, v]) => "<tr><td>" + esc(k) + "</td><td>" + v + "</td></tr>").join("")
+    : '<tr><td class="muted">фреймов нет</td></tr>';
+
+  const ls = st.link_stats;
+  $("mon-link").innerHTML = ls
+    ? "LQ <b>" + esc(ls.uplink_lq) + "</b>% · RSSI " + esc(ls.uplink_rssi1) + "/" +
+      esc(ls.uplink_rssi2) + " dBm · SNR " + esc(ls.uplink_snr) +
+      " dB · ant " + esc(ls.active_antenna) + " · rf_mode " + esc(ls.rf_mode)
+    : '<span class="muted">кадров Link Statistics нет</span>';
+
+  const telRows = Object.entries(st.telemetry || {});
+  document.querySelector("#mon-telemetry tbody").innerHTML = telRows.length
+    ? telRows.map(([name, vals]) =>
+        "<tr><td><b>" + esc(name) + "</b></td><td>" + fmtVals(vals) + "</td></tr>").join("")
+    : '<tr><td class="muted" colspan="2">телеметрии ещё нет</td></tr>';
+}
+
+// ---------------------------------------------------------------- link test
+
+async function runLinkTest() {
+  const log = $("lt-log");
+  log.textContent = "—";
+  $("lt-result").innerHTML = '<span class="muted">выполняется…</span>';
+  $("btn-lt").disabled = true;
+  try {
+    const { job } = await api("/api/jobs", {
+      kind: "link-test", a: $("lt-a").value, b: $("lt-b").value,
+      frames: Number($("lt-frames").value), gap_ms: Number($("lt-gap").value),
+    });
+    const st = await watchJob(job, log);
+    renderLinkResult(st.result || {});
+  } catch (e) {
+    logLine(log, "ошибка: " + e.message);
+    $("lt-result").innerHTML = '<span class="bad">' + esc(e.message) + "</span>";
+  }
+  $("btn-lt").disabled = false;
+}
+
+function renderLinkResult(result) {
+  if (!result.directions) {
+    $("lt-result").innerHTML = '<span class="muted">нет результата</span>';
+    return;
+  }
+  const rows = result.directions.map((d) =>
+    "<tr><td><b>" + esc(d.direction) + "</b></td><td>" + d.sent + "</td><td>" +
+    d.received + "</td><td>" + d.lost + "</td><td>" +
+    (d.delivery * 100).toFixed(1) + "%</td><td>" +
+    [d.min_ms, d.avg_ms, d.max_ms].map(
+      (x) => x == null ? "—" : x.toFixed(1)).join(" / ") + " мс</td></tr>").join("");
+  const verdict = result.passed
+    ? '<span class="ok"><b>PASS</b></span>'
+    : '<span class="bad"><b>FAIL</b></span>';
+  $("lt-result").innerHTML =
+    "<table><thead><tr><th>Направление</th><th>Отправлено</th><th>Доставлено</th>" +
+    "<th>Потеряно</th><th>Доставка</th><th>Задержка min/avg/max</th></tr></thead>" +
+    "<tbody>" + rows + "</tbody></table>" +
+    "<p>Вердикт: " + verdict + " <span class='muted'>(порог: доставка ≥ " +
+    (result.min_delivery * 100).toFixed(0) + "%, задержка ≤ " +
+    result.max_latency_ms + " мс)</span></p>";
+}
+
+// ---------------------------------------------------------------- консоль
+
+function consoleQuick(cmd) {
+  $("console-input").value = cmd;
+  runConsole();
+}
+
+async function runConsole() {
+  const input = $("console-input");
+  const cmd = input.value.trim();
+  if (!cmd) return;
+  const out = $("console-out");
+  out.textContent += "\n$ fleet " + cmd + "\n";
+  try {
+    const data = await api("/api/console/run", { argv: cmd });
+    out.textContent += data.output + (data.output.endsWith("\n") ? "" : "\n");
+    if (data.rc) out.textContent += "[код возврата " + data.rc + "]\n";
+  } catch (e) {
+    out.textContent += "ошибка: " + e.message + "\n";
+  }
+  out.scrollTop = out.scrollHeight;
+}
+
+// ---------------------------------------------------------------- старт
+
+(async function init() {
+  await loadStatus();
+  await loadNodes();
+  try { await loadNodeDetail(); } catch (e) { /* узлов пока нет */ }
+})();
+</script>
+</body>
+</html>
