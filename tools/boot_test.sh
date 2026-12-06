@@ -25,7 +25,7 @@
 # Переменные: TIMEOUT=20 (сек), PORT=/dev/ttyACM0 (явный порт вместо поиска).
 set -uo pipefail
 
-DFU_UTIL="${DFU_UTIL:-/home/daniyar/dfu-util/extracted/usr/bin/dfu-util}"
+DFU_UTIL="${DFU_UTIL:-/home/daniyar/blimp-workspace/dfu-util/extracted/usr/bin/dfu-util}"
 TIMEOUT="${TIMEOUT:-20}"
 
 dfu_run() { "$DFU_UTIL" "$@" 2>/dev/null || wsl.exe -u root -e "$DFU_UTIL" "$@" 2>/dev/null; }

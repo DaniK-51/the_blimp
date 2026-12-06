@@ -170,6 +170,11 @@
 #ifndef BLIMP_RC_CHANNELS_PERIOD_MS
 #define BLIMP_RC_CHANNELS_PERIOD_MS 200U
 #endif
+
+// Тяга моторов в GCS (SERVO_OUTPUT_RAW) — отладка стенда.
+#ifndef BLIMP_SERVO_OUTPUT_PERIOD_MS
+#define BLIMP_SERVO_OUTPUT_PERIOD_MS 100U
+#endif
 #ifndef BLIMP_UWB_STATUS_PERIOD_MS
 #define BLIMP_UWB_STATUS_PERIOD_MS 100U
 #endif
@@ -229,7 +234,14 @@
 // TODO: таймер/каналы/пины — заглушки, уточнить по разводке платы.
 
 #ifndef BLIMP_DSHOT_RATE
-#define BLIMP_DSHOT_RATE 600U             // DShot150/300/600 (кбит/с)
+#define BLIMP_DSHOT_RATE 300U             // DShot150/300/600 (кбит/с)
+#endif
+
+// Сглаживание тяги моторов (мс): RC приходит редкими ступенями (~5 Гц),
+// без сглаживания мотор «дёргается». Мгновенный стоп (Kill/дизарм) — без
+// сглаживания. 0 — выключить сглаживание.
+#ifndef BLIMP_THROTTLE_SMOOTH_MS
+#define BLIMP_THROTTLE_SMOOTH_MS 100U
 #endif
 
 // RC-канал переключателя арминга (1..16, нумерация как у пульта).
@@ -328,10 +340,11 @@
 // Таймаут «свежести» RC для failsafe (Kill при молчании). ВНИМАНИЕ: ELRS в
 // MAVLink-режиме шлёт RC_CHANNELS_OVERRIDE при ИЗМЕНЕНИЯХ (в покое кадров
 // нет секундами!) — короткий таймаут убивал арминг у неподвижного пилота.
-// 4 с покрывает паузы покоя; быстрый аварийный стоп — через ch5 вниз.
-// TODO(A7): настоящий контроль линка по RSSI/LQ из RADIO_STATUS.
+// 15 с покрывает паузы покоя/осмотр стенда; быстрый аварийный стоп —
+// через ch5 вниз (мгновенно). Это ВРЕМЕННАЯ мера до A7: настоящий контроль
+// линка по RSSI/LQ (RADIO_STATUS) — по нему Kill будет быстрым и честным.
 #ifndef BLIMP_RC_TIMEOUT_MS
-#define BLIMP_RC_TIMEOUT_MS 4000U         // потеря RC -> Kill
+#define BLIMP_RC_TIMEOUT_MS 15000U        // потеря RC -> Kill
 #endif
 #ifndef BLIMP_UWB_TIMEOUT_MS
 #define BLIMP_UWB_TIMEOUT_MS 300U         // потеря UWB -> Hold

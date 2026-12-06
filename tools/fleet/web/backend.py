@@ -9,7 +9,7 @@ link-test/discover) выполняются в фоновых потоках ка
 Два бэкенда с одинаковым интерфейсом:
   RealBackend  — реальные узлы (esptool/serial); порты открываются только
                  после безопасной проверки (safeio.open_checked);
-  DemoBackend  — демоданные без железа: синтетический трафик для монитора
+  FakeBackend  — тестовая фикстура: синтетические узлы/трафик (только тесты)
                  (настоящие MAVLink/CRSF-кадры через mavframes/crsf),
                  симуляция прошивки/провижининга/эфирного теста.
 """
@@ -23,6 +23,7 @@ import struct
 import threading
 import time
 
+import nodeconsole as nodeconsole_mod
 import crsf
 import db_params
 import doctor as doctor_mod
@@ -199,7 +200,7 @@ def _ms(value: float) -> float | None:
 
 
 def report_to_dict(report: linktest.LinkReport) -> dict:
-    """LinkReport -> JSON-словарь (для API и демо)."""
+    """LinkReport -> JSON-словарь (для API)."""
     directions = []
     for d in (report.a2b, report.b2a):
         directions.append({
@@ -240,7 +241,21 @@ def node_summary(name: str, port: str, chip: ChipInfo | None,
         "baud": g(settings, "baud"),
         "online": chip is not None,
         "errors": list(errors),
+        "link": "usb",
     }
+
+
+def air_summary(name: str, via: str, nb: dict) -> dict:
+    """Сводка по узлу, доступному только по эфиру blimpnet (через соседа)."""
+    out = node_summary(name, None, None, None, None, [])
+    out.update({
+        "firmware": f"blimpnet fw {nb['app_ver']}",
+        "proto": "blimpnet",
+        "online": nb["last_seen_ms"] < nodeconsole_mod.ONLINE_LAST_SEEN_MS,
+        "link": "espnow", "via": via,
+        "node_id": nb["node_id"], "role": nb["role"], "hops": nb["hops"],
+    })
+    return out
 
 
 class _MonitorHandle:
@@ -262,9 +277,7 @@ class _MonitorHandle:
 
 
 class Backend:
-    """Интерфейс бэкенда (реализуют RealBackend и DemoBackend)."""
-
-    demo = False
+    """Интерфейс бэкенда (реализуют RealBackend и FakeBackend)."""
 
     def __init__(self) -> None:
         self.jobs = JobRunner()
@@ -348,10 +361,14 @@ class Backend:
 # ---------------------------------------------------------------- реальный бэкенд
 
 
+# USB-VID'ы наших ESP-узлов: CH343 и встроенный USB Espressif. Посторонние
+# устройства (FC на STM32, пульт и т.п.) НЕ трогаем даже без реестра —
+# esptool на их порты не гоняем.
+FLEET_USB_VIDS = (0x1A86, 0x303A)
+
+
 class RealBackend(Backend):
     """Реальные узлы: те же вызовы ядра, что делает CLI."""
-
-    demo = False
 
     def __init__(self, esptool_binary: str | None = None,
                  release_root=None, nodes_file: str | None = None,
@@ -372,7 +389,8 @@ class RealBackend(Backend):
         if registry:
             return [(n.name, n.port) for n in registry.values()]
         return [(p.device, p.device) for p in safeio.list_serial_ports()
-                if p.device.startswith(("/dev/ttyACM", "/dev/ttyUSB"))]
+                if p.device.startswith(("/dev/ttyACM", "/dev/ttyUSB"))
+                and p.vid in FLEET_USB_VIDS]
 
     def _resolve(self, target: str) -> str:
         if not target:
@@ -383,7 +401,7 @@ class RealBackend(Backend):
             raise BackendError(str(e)) from e
 
     def status(self) -> dict:
-        return {"demo": False, "tool": "fleet", "nodes_registered":
+        return {"tool": "fleet", "nodes_registered":
                 len(self._targets()), "refreshed_at": self._refreshed_at}
 
     def list_nodes(self) -> list[dict]:
@@ -406,6 +424,25 @@ class RealBackend(Backend):
                 found[name] = summary
                 for line in discover_mod.format_node(info).splitlines():
                     job.emit(line)
+                # Наша прошивка (blimpnet): цепь сети — соседи из HELLO-таблицы,
+                # включая узлы, доступные только по эфиру (FC, ESP бортов, база).
+                chain = nodeconsole_mod.discover_chain(port)
+                if chain["ok"]:
+                    summary["node_id"] = chain["info"]["node_id"]
+                    job.emit(f"  blimpnet 0x{chain['info']['node_id']:04X}, "
+                             f"соседей в эфире: {len(chain['neighbors'])}")
+                    for nb in chain["neighbors"]:
+                        air_name = nodeconsole_mod.node_name(nb["node_id"])
+                        if air_name not in found:
+                            found[air_name] = air_summary(air_name, name, nb)
+                            job.emit(f"  + {air_name}: эфир через {name} "
+                                     f"(hops {nb['hops']})")
+            # USB-узел и его копия «из эфира» — одно устройство: USB главнее.
+            usb_ids = {s["node_id"] for s in found.values()
+                       if s.get("link") == "usb" and s.get("node_id") is not None}
+            for key in [k for k, s in found.items()
+                        if s.get("link") == "espnow" and s.get("node_id") in usb_ids]:
+                del found[key]
             with self._cache_lock:
                 self._cache = found
                 self._refreshed_at = time.time()
@@ -423,6 +460,48 @@ class RealBackend(Backend):
         summary.update({"settings": settings, "extra_keys": dict(info.extra_keys),
                         "secrets_hidden": list(SECRET_KEYS)})
         return summary
+
+    def _cached_port(self, name: str) -> str | None:
+        """Порт узла из кэша опроса (маршрутизация команд)."""
+        with self._cache_lock:
+            return (self._cache.get(name) or {}).get("port")
+
+    def node_command(self, target: str, command: str) -> list[str]:
+        """Команда консоли узла blimpnet: напрямую (USB) или через шлюз (эфир)."""
+        command = command.strip()
+        if not command:
+            raise BackendError("пустая команда")
+        with self._cache_lock:
+            summary = dict(self._cache.get(target) or {})
+        cache_miss = not summary
+        if cache_miss:
+            if target.startswith(("/dev/", "rfc2217://", "socket://", "tcp://")):
+                summary = {"port": target}  # прямой порт — без предварительного опроса
+            else:
+                raise BackendError(
+                    f"узел {target!r} не найден — нажмите «Обновить» (опрос узлов)")
+        if not cache_miss and summary.get("node_id") is None:
+            raise BackendError(
+                f"узел {target!r} не на прошивке blimpnet — команда недоступна")
+        try:
+            if summary.get("port"):
+                # свой USB: напрямую в свою консоль
+                lines = nodeconsole_mod.console_command(summary["port"], command)
+            else:
+                # по эфиру: через консоль соседа-шлюза (ask <id> <команда>)
+                via_port = self._cached_port(summary.get("via"))
+                if not via_port:
+                    raise BackendError(
+                        f"шлюз {summary.get('via')!r} недоступен")
+                lines = nodeconsole_mod.ask_node(via_port, summary["node_id"],
+                                                 command)
+        except BackendError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            raise BackendError(str(e)) from e
+        if lines and lines[-1].startswith("нет ответа"):
+            raise BackendError(lines[-1])
+        return lines
 
     # -- операции
 
@@ -549,25 +628,24 @@ class RealBackend(Backend):
                 pass
 
 
-# ---------------------------------------------------------------- демо-бэкенд
+# ---------------------------------------------------------------- тестовая фикстура
 
 
-def _demo_secret() -> str:
+def _fake_secret() -> str:
     return "D" + "emo0" * 10 + "yz"  # 43 символа Base64URL (формат прошивки)
 
 
-class DemoBackend(Backend):
-    """Демоданные без железа: интерфейс можно посмотреть глазами.
+class FakeBackend(Backend):
+    """Тестовая фикстура без железа: синтетические узлы и трафик.
 
+    Используется ТОЛЬКО тестами веб-слоя (интерфейс и ядро без железа).
     Трафик монитора — настоящие MAVLink/CRSF-кадры (mavframes/crsf), так что
-    демо проверяет и парсеры ядра; прошивка/провижининг/эфирный тест
+    фикстура проверяет и парсеры ядра; прошивка/провижининг/эфирный тест
     симулируются с реалистичным логом и задержками (step_delay).
     """
 
-    demo = True
-
-    #: демо-узлы: имя -> (порт, режим, proto, baud)
-    DEMO_NODES = {
+    #: синтетические узлы: имя -> (порт, режим, proto, baud)
+    FAKE_NODES = {
         "gnd":  ("/dev/ttyACM0", 5, 4, 57600),    # espnow_gnd, mavlink
         "air1": ("/dev/ttyACM1", 4, 4, 57600),    # espnow_air
         "air2": ("/dev/ttyACM2", 4, 4, 115200),
@@ -580,70 +658,70 @@ class DemoBackend(Backend):
 
     # -- узлы
 
-    def _demo_settings(self, name: str) -> dict:
-        _port, mode, proto, baud = self.DEMO_NODES[name]
-        settings = db_params.fleet_defaults(_demo_secret())
+    def _fake_settings(self, name: str) -> dict:
+        _port, mode, proto, baud = self.FAKE_NODES[name]
+        settings = db_params.fleet_defaults(_fake_secret())
         settings.update({"esp32_mode": mode, "proto": proto, "baud": baud,
                          "wifi_hostname": f"db-{name}"})
         return settings
 
-    def _demo_chip(self, name: str) -> ChipInfo:
-        idx = list(self.DEMO_NODES).index(name) + 1
+    def _fake_chip(self, name: str) -> ChipInfo:
+        idx = list(self.FAKE_NODES).index(name) + 1
         return ChipInfo(chip="esp32s3", chip_pretty="ESP32-S3",
                         chip_id=f"0x0{idx:07x}",
                         mac=f"aa:bb:cc:dd:ee:{idx:02x}")
 
-    def _demo_http_info(self, name: str = "") -> dict:
+    def _fake_http_info(self, name: str = "") -> dict:
         return {"major_version": 2, "minor_version": 4, "patch_version": 1,
                 "db_build_version": 23, "esp_chip_model": "ESP32-S3",
-                "esp_mac": self._demo_chip(name).mac if name else ""}
+                "esp_mac": self._fake_chip(name).mac if name else ""}
 
-    def _demo_summary(self, name: str) -> dict:
-        port, _mode, _proto, _baud = self.DEMO_NODES[name]
-        return node_summary(name, port, self._demo_chip(name),
-                            self._demo_settings(name),
-                            self._demo_http_info(name), [])
+    def _fake_summary(self, name: str) -> dict:
+        port, _mode, _proto, _baud = self.FAKE_NODES[name]
+        return node_summary(name, port, self._fake_chip(name),
+                            self._fake_settings(name),
+                            self._fake_http_info(name), [])
 
     def status(self) -> dict:
-        return {"demo": True, "tool": "fleet", "nodes_registered":
-                len(self.DEMO_NODES), "refreshed_at": self._refreshed_at}
+        return {"tool": "fleet", "nodes_registered":
+                len(self.FAKE_NODES), "refreshed_at": self._refreshed_at}
 
     def list_nodes(self) -> list[dict]:
         if self._refreshed_at is None:
-            # демо: список всегда «свежий»
+            # фикстура: список всегда «свежий»
             self._refreshed_at = time.time()
-        return [self._demo_summary(name) for name in self.DEMO_NODES]
+        return [self._fake_summary(name) for name in self.FAKE_NODES]
 
     def start_refresh(self) -> Job:
         def work(job: Job) -> dict:
-            job.emit("демо-режим: железо недоступен, показаны тестовые узлы")
-            for name in self.DEMO_NODES:
-                summary = self._demo_summary(name)
+            job.emit("фикстура: синтетические узлы (без железа)")
+            for name in self.FAKE_NODES:
+                summary = self._fake_summary(name)
                 job.emit(f"== {name} ({summary['port']}) ==")
                 job.emit(f"  чип:    {summary['chip']}  chip-id: {summary['chip_id']}"
                          f"  MAC: {summary['mac']}")
                 job.emit(f"  http:   прошивка {summary['firmware']}")
                 self._sleep()
             self._refreshed_at = time.time()
-            return {"nodes": len(self.DEMO_NODES)}
+            return {"nodes": len(self.FAKE_NODES)}
 
         return self.jobs.start("discover", "все узлы", work)
 
     def _need_node(self, target: str) -> str:
         name = target or ""
-        if name in self.DEMO_NODES:
+        if name in self.FAKE_NODES:
             return name
         if nodes_mod.looks_like_port(name):
-            for n, (p, *_rest) in self.DEMO_NODES.items():
+            for n, (p, *_rest) in self.FAKE_NODES.items():
                 if p == name:
                     return n
-        raise BackendError(f"нет демо-узла {target!r}; есть: "
-                           f"{', '.join(self.DEMO_NODES)}")
+        raise BackendError(f"нет тестового узла {target!r}; есть: "
+                           f"{', '.join(self.FAKE_NODES)}")
 
     def node_detail(self, target: str) -> dict:
         name = self._need_node(target)
-        settings = self._demo_settings(name)
-        out = self._demo_summary(name)
+        settings = self._fake_settings(name)
+        out = self._fake_summary(name)
         out.update({
             "settings": {k: ("" if k in SECRET_KEYS else v)
                          for k, v in settings.items()},
@@ -651,6 +729,10 @@ class DemoBackend(Backend):
             "secrets_hidden": list(SECRET_KEYS),
         })
         return out
+
+    def node_command(self, target: str, command: str) -> list[str]:
+        name = self._need_node(target)
+        return [f"[тест] {name}: {command}", "ok"]
 
     # -- операции
 
@@ -662,8 +744,8 @@ class DemoBackend(Backend):
         name = self._need_node(target)
 
         def work(job: Job) -> dict:
-            job.emit("[демо] железо недоступно — имитация прошивки")
-            summary = self._demo_summary(name)
+            job.emit("[тест] железо недоступно — симуляция прошивки")
+            summary = self._fake_summary(name)
             for line in [f"чип: {summary['chip']}, вариант: esp32s3",
                          "  0x000000  bootloader.bin",
                          "  0x008000  partition-table.bin",
@@ -674,7 +756,7 @@ class DemoBackend(Backend):
             job.emit("erase-flash: ok")
             self._sleep()
             job.emit("write-flash: ok")
-            out = {"ok": True, "demo": True}
+            out = {"ok": True}
             if opts.get("provision"):
                 for line in ["nvs-образ: 24576 байт, 27 параметров",
                              "write-flash nvs: ok",
@@ -691,7 +773,7 @@ class DemoBackend(Backend):
         name = self._need_node(target)
 
         def work(job: Job) -> dict:
-            job.emit(f"[демо] provision {name} via {opts.get('via', 'nvs')}")
+            job.emit(f"[тест] provision {name} via {opts.get('via', 'nvs')}")
             shown = db_params.redact(settings)
             for key in db_params.PARAM_SPECS:
                 if key in shown:
@@ -703,7 +785,7 @@ class DemoBackend(Backend):
                 job.emit(line)
                 self._sleep()
             job.emit("итог: ok (проверено чтением)")
-            return {"ok": True, "verified": True, "method": "nvs", "demo": True}
+            return {"ok": True, "verified": True, "method": "nvs"}
 
         return self.jobs.start("provision", target, work)
 
@@ -714,8 +796,8 @@ class DemoBackend(Backend):
         name_b = self._need_node(b)
 
         def work(job: Job) -> dict:
-            job.emit(f"[демо] A = {self.DEMO_NODES[name_a][0]}, "
-                     f"B = {self.DEMO_NODES[name_b][0]}")
+            job.emit(f"[тест] A = {self.FAKE_NODES[name_a][0]}, "
+                     f"B = {self.FAKE_NODES[name_b][0]}")
             frames = int(opts.get("frames", 50))
             self._sleep()
             # синтетические задержки 6..18 мс; потери ~10% (не больше 2)
@@ -743,48 +825,48 @@ class DemoBackend(Backend):
             raise BackendError("пустая команда")
         cmd = argv[0]
         if cmd == "help":
-            return 0, ("демо-консоль: discover [узел|--all], doctor,\n"
+            return 0, ("тест-консоль: discover [узел|--all], doctor,\n"
                        "  cmd <узел> raw <hex|текст> [--hex]\n"
-                       "(данные демонстрационные)")
+                       "(данные синтетические)")
         if cmd == "doctor":
             report = doctor_mod.DoctorReport()
-            report.usbipd_error = "демо-режим: usbipd.exe недоступен"
-            for i, name in enumerate(self.DEMO_NODES, 1):
-                port, *_ = self.DEMO_NODES[name]
+            report.usbipd_error = "фикстура: usbipd.exe недоступен"
+            for i, name in enumerate(self.FAKE_NODES, 1):
+                port, *_ = self.FAKE_NODES[name]
                 report.ports.append(safeio.PortInfo(
                     device=port, vid=0x1A86, pid=0x55D4,
-                    description=f"USB Serial (демо {name})"))
+                    description=f"USB Serial (тест {name})"))
                 report.probes[port] = safeio.PortProbe(port, alive=True,
                                                        detail="открывается")
-            report.recommendations.append("демо-режим: данные демонстрационные")
+            report.recommendations.append("фикстура: данные синтетические")
             return 0, doctor_mod.format_report(report)
         if cmd == "discover":
             names = [a for a in argv[1:] if not a.startswith("-")] \
-                or list(self.DEMO_NODES)
+                or list(self.FAKE_NODES)
             blocks = []
             for name in names:
                 name = self._need_node(name)
-                s = self._demo_summary(name)
+                s = self._fake_summary(name)
                 info = discover_mod.NodeInfo(
-                    port=s["port"], chip=self._demo_chip(name),
-                    settings=self._demo_settings(name),
-                    http_info=self._demo_http_info(name))
+                    port=s["port"], chip=self._fake_chip(name),
+                    settings=self._fake_settings(name),
+                    http_info=self._fake_http_info(name))
                 blocks.append(discover_mod.format_node(info))
             return 0, "\n\n".join(blocks) + "\n"
         if cmd == "cmd":
             # cmd <узел> raw <данные> [--hex] [--wait S]
             if len(argv) < 4 or argv[2] != "raw":
-                raise BackendError("демо-консоль cmd: ожидается cmd <узел> raw <данные>")
+                raise BackendError("тест-консоль cmd: ожидается cmd <узел> raw <данные>")
             name = self._need_node(argv[1])
             data = rawcmd.parse_data(argv[3], as_hex="--hex" in argv[4:])
             # «ответ узла» — валидный MAVLink HEARTBEAT (проверяет и парсер)
             payload = struct.pack("<IBBBBB", 0x30000, 1, 3, 0x80, 4, 3)
             response = mavframes.build_frame_v2(0, payload, seq=7, sysid=42)
-            out = (f"[демо] {name}: отправлено {len(data)} байт, "
+            out = (f"[тест] {name}: отправлено {len(data)} байт, "
                    f"получено {len(response)} байт\n"
                    + rawcmd.hexdump(response))
             return 0 if response else 1, out
-        raise BackendError(f"демо-консоль: неизвестная команда {cmd!r} (help — список)")
+        raise BackendError(f"тест-консоль: неизвестная команда {cmd!r} (help — список)")
 
     # -- монитор (синтетический MAVLink/CRSF трафик через настоящие парсеры)
 
@@ -813,8 +895,8 @@ class DemoBackend(Backend):
                                         0.02 * math.sin(t / 2), 0.01, 0.5 + t / 40,
                                         0.0, 0.0, 0.01),
                         seq=seq & 0xFF, sysid=42),
-                    self._demo_crsf_link(t),
-                    self._demo_crsf_rc(seq),
+                    self._fake_crsf_link(t),
+                    self._fake_crsf_rc(seq),
                 ])
                 handle.stats.feed(chunk)
                 handle.stop.wait(0.2)
@@ -822,14 +904,14 @@ class DemoBackend(Backend):
             handle.error = str(e)
 
     @staticmethod
-    def _demo_crsf_link(t: float) -> bytes:
+    def _fake_crsf_link(t: float) -> bytes:
         lq = int(92 + 6 * math.sin(t / 9))
         payload = bytes([80, 82, lq, 0xF6, int(t) % 2, 2, 3, 70, lq - 2, 8])
         body = bytes([crsf.FRAME_LINK_STATISTICS]) + payload
         return bytes([0xC8, len(body) + 1]) + body + bytes([crsf.crc8(body)])
 
     @staticmethod
-    def _demo_crsf_rc(seq: int) -> bytes:
+    def _fake_crsf_rc(seq: int) -> bytes:
         payload = struct.pack("<HHHHHHHHHHHHHHHH", *([992 + (seq % 3)] * 16))
         body = bytes([crsf.FRAME_RC_CHANNELS]) + payload
         return bytes([0xC8, len(body) + 1]) + body + bytes([crsf.crc8(body)])

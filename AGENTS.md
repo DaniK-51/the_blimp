@@ -10,8 +10,8 @@
 их код копировать и на них ориентироваться НЕЛЬЗЯ:
 
 - `../the_blimp_swp/`, `../the_blimp_capstone/` (старые курсы)
-- `/home/daniyar/ardupilot/`, `/home/daniyar/ArduMotorBlimp/` (заброшенный форк ArduPilot)
-- `/home/daniyar/blimp_build/` (старые артефакты сборки)
+- `/home/daniyar/blimp-workspace/legacy/ardupilot/`, `/home/daniyar/blimp-workspace/legacy/ArduMotorBlimp/` (заброшенный форк ArduPilot)
+- `/home/daniyar/blimp-workspace/legacy/blimp_build/` (старые артефакты сборки)
 
 Единственный источник истины — этот репозиторий и `../backlog/`. Прежде чем
 придумывать API — прочитай существующие заголовки `src/core/`.
@@ -41,6 +41,8 @@ cmake -S . -B build && cmake --build build && ctest --test-dir build --output-on
 - Тесты — через `tests/test_framework.hpp` (`TEST(name)`, `CHECK`, `CHECK_NEAR`).
 - Всё предупреждения-чисто: `-Wall` без warnings.
 - Ручки конфигурации — только в `src/blimp_config.h` (дефайны с `#ifndef`).
+  Область правила — прошивка FC; ESP-узел (`esp/`) — в `esp/main/Kconfig.projbuild`,
+  общее ядро blimpnet — дефолты `NetConfig` (см. `docs/p2p-network.md`).
 - Именование: snake_case файлы/функции, `kConst` константы.
 
 ## Указатели

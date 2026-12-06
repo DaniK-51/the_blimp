@@ -391,40 +391,41 @@ TEST(telemetry_rate_scheduler_paces_messages)
     }
 }
 
-TEST(flow_control_txbuf_pauses_and_resumes)
+TEST(flow_control_gates_radio_write_only)
 {
+    // Телеметрия кодируется ВСЕГДА; flow control прикрывает ТОЛЬКО запись в
+    // радио (раньше пауза радио морозила всю телеметрию — USB молчал).
     Link link;
     const Telemetry t = sample_telemetry();
     uint8_t buf[blimp::mavlink::kMaxFrameLen];
+    CHECK(link.radio_tx_allowed());  // статуса радио нет — пишем
 
-    // Без RADIO_STATUS — отправляем (HEARTBEAT должен уйти сразу).
-    CHECK(link.encode_due(0, t, buf, sizeof(buf)) > 0);
-
-    // Мало места в TX-буфере приёмника — пауза.
+    // Мало места в TX-буфере приёмника — радио нельзя...
     const auto low = radio_status_frame(30);
     CHECK(has(link.parse(low.data(), low.size()), Event::RadioStatus));
-    CHECK(link.encode_due(0, t, buf, sizeof(buf)) == 0);
+    CHECK(!link.radio_tx_allowed());
+    // ...но encode_due продолжает отдавать кадры (USB не голодает).
+    CHECK(link.encode_due(0, t, buf, sizeof(buf)) > 0);
+    CHECK(link.encode_due(1000, t, buf, sizeof(buf)) > 0);
 
-    // Гистерезис: между паузой и возобновлением — всё ещё пауза.
-    const auto mid = radio_status_frame(60);
-    link.parse(mid.data(), mid.size());
-    CHECK(link.encode_due(1, t, buf, sizeof(buf)) == 0);
-
-    // Буфер приёмника освободился — возобновляем.
-    const auto high = radio_status_frame(95);
+    // Буфер приёмника освободился — радио снова можно.
+    const auto high = radio_status_frame(80);
     link.parse(high.data(), high.size());
-    CHECK(link.encode_due(1, t, buf, sizeof(buf)) > 0);
+    CHECK(link.radio_tx_allowed());
 }
 
-TEST(flow_control_pauses_before_first_send)
+TEST(flow_control_never_blocks_encoding)
 {
+    // Даже при пустом буфере радио кадр кодируется (USB не голодает) —
+    // гейтится только запись в радио (см. radio_tx_allowed).
     Link link;
     const Telemetry t = sample_telemetry();
     uint8_t buf[blimp::mavlink::kMaxFrameLen];
 
     const auto low = radio_status_frame(40);
     link.parse(low.data(), low.size());
-    CHECK(link.encode_due(0, t, buf, sizeof(buf)) == 0);
+    CHECK(!link.radio_tx_allowed());
+    CHECK(link.encode_due(0, t, buf, sizeof(buf)) > 0);
 }
 
 TEST(encode_respects_buffer_size)

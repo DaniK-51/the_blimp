@@ -2,6 +2,8 @@
 
 #include "core/motors/motor_output.hpp"
 
+#include "blimp_config.h"
+
 #include <cmath>
 
 namespace blimp::motors {
@@ -31,6 +33,7 @@ void MotorOutput::set_armed(bool armed)
     if (!armed_) {
         for (size_t i = 0; i < kMotors; ++i) {
             out_[i] = 0;
+            smooth_[i] = 0.0f;  // стоп мгновенно, без сглаживания
         }
     }
 }
@@ -58,10 +61,10 @@ void MotorOutput::update_arming(uint16_t switch_us, failsafe::Action action)
     }
 }
 
-void MotorOutput::update(const float *mixer_out, failsafe::Action action)
+void MotorOutput::update(const float *mixer_out, failsafe::Action action, float dt_s)
 {
     if (action == failsafe::Action::Kill) {
-        // Страховка: при Kill тяга всегда в ноль (латч — в update_arming).
+        // Страховка: при Kill тяга всегда в ноль МГНОВЕННО (латч — в update_arming).
         set_armed(false);
         return;
     }
@@ -72,6 +75,16 @@ void MotorOutput::update(const float *mixer_out, failsafe::Action action)
         // Удержание: последняя тяга не меняется.
         return;
     }
+    // Сглаживание: RC приходит ступенями (~5 Гц) — двигаем тягу к цели
+    // экспоненциально (BLIMP_THROTTLE_SMOOTH_MS), чтобы мотор не дёргался.
+    float alpha = 1.0f;
+    if (BLIMP_THROTTLE_SMOOTH_MS > 0U) {
+        const float tau_s = static_cast<float>(BLIMP_THROTTLE_SMOOTH_MS) * 1e-3f;
+        alpha = dt_s / (tau_s + dt_s);
+        if (alpha > 1.0f) {
+            alpha = 1.0f;
+        }
+    }
     for (size_t i = 0; i < kMotors; ++i) {
         float x = mixer_out[i];
         if (x < 0.0f) {
@@ -80,8 +93,16 @@ void MotorOutput::update(const float *mixer_out, failsafe::Action action)
         if (x > 1.0f) {
             x = 1.0f;
         }
+        const float diff = x - smooth_[i];
+        smooth_[i] += diff * alpha;
+        // В пределах шага квантования DShot (1 LSB) — фиксируем цель:
+        // иначе экспонента вечно не доезжает (дрожание/смещение на 1 шаг).
+        if (diff < 0.5f / static_cast<float>(kThrottleMax - kThrottleMin) &&
+            diff > -0.5f / static_cast<float>(kThrottleMax - kThrottleMin)) {
+            smooth_[i] = x;
+        }
         out_[i] = static_cast<uint16_t>(
-            kThrottleMin + std::lroundf(x * static_cast<float>(kThrottleMax - kThrottleMin)));
+            kThrottleMin + std::lroundf(smooth_[i] * static_cast<float>(kThrottleMax - kThrottleMin)));
     }
 }
 

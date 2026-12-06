@@ -39,8 +39,9 @@ uint32_t dshot_bit_cycles(uint32_t sysclk_hz, uint32_t rate_kbps);
 // удержать последнюю тягу, None — следовать смесителю.
 class MotorOutput {
 public:
-    // mixer_out[i] — тяга [0..1] из смесителя; action — решение монитора.
-    void update(const float *mixer_out, failsafe::Action action);
+    // mixer_out[i] — тяга [0..1] из смесителя; action — решение монитора;
+    // dt_s — шаг вызова (для сглаживания тяги: RC приходит ступенями ~5 Гц).
+    void update(const float *mixer_out, failsafe::Action action, float dt_s);
 
     // Арминг по RC-переключателю (сигнал в мкс) с учётом действия failsafe:
     // подъём до >= 1700 — арминг, сброс < 1300 — разарминг (гистерезис).
@@ -59,6 +60,7 @@ public:
 
 private:
     uint16_t out_[kMotors] = {0, 0, 0, 0};
+    float smooth_[kMotors] = {0.0f, 0.0f, 0.0f, 0.0f};
     bool armed_ = false;
     bool switch_high_ = false;
     bool kill_latched_ = false;

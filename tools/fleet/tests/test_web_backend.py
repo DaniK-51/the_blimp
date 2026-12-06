@@ -1,4 +1,4 @@
-"""Тесты бэкенда веб-интерфейса (web/backend.py): DemoBackend и RealBackend.
+"""Тесты бэкенда веб-интерфейса (web/backend.py): FakeBackend и RealBackend.
 
 RealBackend тестируется на моках (железо отключено): мокаются вызовы ядра
 (discover/flasher/provision/linktest/safeio) — сама обвязка работ/логов/форм
@@ -8,7 +8,6 @@ RealBackend тестируется на моках (железо отключе�
 import _ctx  # noqa: F401
 import contextlib
 import io
-import os
 import tempfile
 import threading
 import time
@@ -17,6 +16,7 @@ from unittest import mock
 
 import cli
 import db_params
+import discover
 import linktest
 import rawcmd
 import safeio
@@ -152,12 +152,12 @@ class TestJobRunner(unittest.TestCase):
             be.JobRunner().get("j999")
 
 
-# ================================================================ DemoBackend
+# ================================================================ FakeBackend
 
 
-class TestDemoBackend(unittest.TestCase):
+class TestFakeBackend(unittest.TestCase):
     def setUp(self):
-        self.backend = be.DemoBackend(step_delay=0.0)
+        self.backend = be.FakeBackend(step_delay=0.0)
 
     def test_list_nodes(self):
         nodes = self.backend.list_nodes()
@@ -172,7 +172,7 @@ class TestDemoBackend(unittest.TestCase):
 
     def test_status(self):
         st = self.backend.status()
-        self.assertTrue(st["demo"])
+        self.assertNotIn("demo", st)
         self.assertEqual(st["nodes_registered"], 3)
 
     def test_refresh_job_logs_all_nodes(self):
@@ -303,7 +303,7 @@ class TestRealBackend(unittest.TestCase):
         self.backend = be.RealBackend()
 
     def test_status_real(self):
-        self.assertFalse(self.backend.status()["demo"])
+        self.assertNotIn("demo", self.backend.status())
 
     def test_run_command_allowlist(self):
         with self.assertRaises(be.BackendError):
@@ -414,66 +414,179 @@ class TestRealBackend(unittest.TestCase):
         self.assertIn("нет порта", snap["result"]["error"])
 
 
+# ================================================================ blimpnet-цепь
+
+
+class TestBlimpnetChain(unittest.TestCase):
+    """Дашборд показывает всю цепь: узлы «по эфиру» из HELLO-таблиц соседей."""
+
+    def _refresh(self, targets, chains):
+        backend = be.RealBackend(nodes_file="/no/such/nodes.csv")
+        infos = {}
+        for i, (name, port) in enumerate(targets):
+            chip = ChipInfo(chip="esp32s3", chip_pretty="ESP32-S3",
+                            chip_id=f"0x{i}", mac=f"aa:bb:cc:dd:ee:{i:02x}")
+            infos[port] = discover.NodeInfo(port=port, chip=chip, settings={})
+
+        def chain_for(port):
+            return chains.get(port, {"ok": False, "info": None, "neighbors": []})
+
+        with mock.patch.object(backend, "_targets", return_value=targets), \
+             mock.patch("web.backend.discover_mod.discover_port",
+                        side_effect=lambda port, **kw: infos[port]), \
+             mock.patch("web.backend.nodeconsole_mod.discover_chain",
+                        side_effect=chain_for):
+            snap = wait_job(backend.start_refresh())
+        self.assertEqual(snap["status"], "done")
+        return {n["name"]: n for n in backend.list_nodes()}
+
+    def test_air_neighbors_in_list(self):
+        chains = {"/dev/ttyACM0": {
+            "ok": True,
+            "info": {"node_id": 0x0012, "role": "air", "channel": 1},
+            "neighbors": [
+                {"node_id": 0x0011, "role": 0, "app_ver": 1,
+                 "hops": 0, "last_seen_ms": 100, "hellos": 5},
+                {"node_id": 0x0001, "role": 1, "app_ver": 1,
+                 "hops": 1, "last_seen_ms": 9000, "hellos": 2},
+            ]}}
+        nodes = self._refresh([("gnd", "/dev/ttyACM0")], chains)
+        self.assertEqual(set(nodes), {"gnd", "ESP борт1", "FC борт1"})
+        usb = nodes["gnd"]
+        self.assertEqual(usb["link"], "usb")
+        self.assertEqual(usb["node_id"], 0x0012)
+        air = nodes["ESP борт1"]
+        self.assertEqual(air["link"], "espnow")
+        self.assertEqual(air["via"], "gnd")
+        self.assertTrue(air["online"])            # HELLO 100 мс назад
+        fc = nodes["FC борт1"]
+        self.assertFalse(fc["online"])            # 9 с > 5 с
+        self.assertEqual(fc["hops"], 1)
+
+    def test_usb_entry_wins_over_air_copy(self):
+        # одно устройство видно и по USB, и в чужой HELLO-таблице — USB главнее
+        chains = {
+            "/dev/ttyACM0": {"ok": True,
+                             "info": {"node_id": 0x0012, "role": "air"},
+                             "neighbors": [{"node_id": 0x0011, "role": 0,
+                                            "app_ver": 1, "hops": 0,
+                                            "last_seen_ms": 100, "hellos": 5}]},
+            "/dev/ttyACM1": {"ok": True,
+                             "info": {"node_id": 0x0011, "role": "ground"},
+                             "neighbors": []},
+        }
+        nodes = self._refresh(
+            [("air", "/dev/ttyACM0"), ("gnd", "/dev/ttyACM1")], chains)
+        self.assertIn("gnd", nodes)
+        self.assertEqual(nodes["gnd"]["link"], "usb")
+        self.assertNotIn("ESP борт1", nodes)  # та же плата — USB-запись
+
+    def test_foreign_firmware_adds_nothing(self):
+        # DroneBridge и т.п. — консоль не наша, цепь не добавляется
+        nodes = self._refresh([("db", "/dev/ttyACM0")], {})
+        self.assertEqual(set(nodes), {"db"})
+
+
+class TestNodeCommand(unittest.TestCase):
+    """Команды узлам: напрямую (USB) и через шлюз («по эфиру»)."""
+
+    def _backend(self):
+        backend = be.RealBackend(nodes_file="/no/such/nodes.csv")
+        with backend._cache_lock:
+            backend._cache = {
+                "gnd": {"name": "gnd", "port": "/dev/ttyACM0",
+                        "node_id": 0x0012, "link": "usb", "online": True},
+                "ESP борт1": {"name": "ESP борт1", "port": None,
+                              "node_id": 0x0011, "link": "espnow",
+                              "via": "gnd", "online": True},
+                "db": {"name": "db", "port": "/dev/ttyACM2", "link": "usb"},
+            }
+        return backend
+
+    def test_usb_direct(self):
+        backend = self._backend()
+        with mock.patch("web.backend.nodeconsole_mod.console_command",
+                        return_value=["ok"]) as cc:
+            lines = backend.node_command("gnd", "stats")
+        self.assertEqual(lines, ["ok"])
+        self.assertEqual(cc.call_args.args[1], "stats")
+
+    def test_air_via_gateway_ask(self):
+        backend = self._backend()
+        with mock.patch("web.backend.nodeconsole_mod.ask_node",
+                        return_value=["pong"]) as ask:
+            lines = backend.node_command("ESP борт1", "ping 0x0012")
+        self.assertEqual(lines, ["pong"])
+        self.assertEqual(ask.call_args.args[:2], ("/dev/ttyACM0", 0x0011))
+        self.assertEqual(ask.call_args.args[2], "ping 0x0012")
+
+    def test_not_blimpnet_node(self):
+        backend = self._backend()
+        with self.assertRaises(be.BackendError):
+            backend.node_command("db", "info")
+
+    def test_direct_port_without_refresh(self):
+        # до опроса кэш пуст: прямой порт обслуживается без discover
+        backend = be.RealBackend(nodes_file="/no/such/nodes.csv")
+        with mock.patch("web.backend.nodeconsole_mod.console_command",
+                        return_value=["ok"]) as cc:
+            lines = backend.node_command("/dev/ttyACM2", "info")
+        self.assertEqual(lines, ["ok"])
+        self.assertEqual(cc.call_args.args[0], "/dev/ttyACM2")
+
+    def test_unknown_name_needs_refresh(self):
+        backend = be.RealBackend(nodes_file="/no/such/nodes.csv")
+        with self.assertRaises(be.BackendError) as ctx:
+            backend.node_command("ESP борт1", "info")
+        self.assertIn("Обновить", str(ctx.exception))
+
+    def test_no_answer_is_error(self):
+        backend = self._backend()
+        with mock.patch("web.backend.nodeconsole_mod.ask_node",
+                        return_value=["нет ответа от 0x0011"]):
+            with self.assertRaises(be.BackendError):
+                backend.node_command("ESP борт1", "info")
+
+    def test_targets_skip_foreign_ports(self):
+        # FC на STM32 и пульт — не узлы сети: esptool на их порты не гоняем
+        backend = be.RealBackend(nodes_file="/no/such/nodes.csv")
+        ports = [
+            safeio.PortInfo(device="/dev/ttyACM0", vid=0x1A86, pid=0x55D4),  # CH343 (ESP)
+            safeio.PortInfo(device="/dev/ttyACM1", vid=0x0483, pid=0x5740),  # STM32 (FC!)
+            safeio.PortInfo(device="/dev/ttyACM2", vid=0x303A, pid=0x1001),  # Espressif USB
+        ]
+        with mock.patch("web.backend.safeio.list_serial_ports",
+                        return_value=ports):
+            targets = backend._targets()
+        self.assertEqual([t[0] for t in targets], ["/dev/ttyACM0", "/dev/ttyACM2"])
+
+
 # ================================================================ CLI: web
 
 
 class TestCliWebEntry(unittest.TestCase):
-    """fleet web: парсер и авто-детект демо-режима (без запуска сервера)."""
-
-    PULT = safeio.PortInfo(device="/dev/ttyACM0", vid=0x0483, pid=0x5740)   # RadioMaster
-    ESP = safeio.PortInfo(device="/dev/ttyACM1", vid=0x1A86, pid=0x55D4)    # CH343 (ESP32-S3)
+    """fleet web: веб всегда поверх реального бэкенда (демо-режима нет)."""
 
     def _args(self, *extra):
         return cli.build_parser().parse_args(
             ["--nodes-file", "/no/such/nodes.csv", "web", *extra])
 
-    def _cmd_web(self, args, ports):
-        with mock.patch("cli.list_serial_ports", return_value=ports), \
-             mock.patch("web.server.run_server", return_value=0) as run, \
+    def _cmd_web(self, args):
+        with mock.patch("web.server.run_server", return_value=0) as run, \
              contextlib.redirect_stdout(io.StringIO()):
             rc = cli.cmd_web(args)
         return rc, run.call_args.args[2]  # (rc, backend)
 
     def test_parser_web_flags(self):
-        args = self._args("--demo", "--port", "9090", "--host", "0.0.0.0")
+        args = self._args("--port", "9090", "--host", "0.0.0.0")
         self.assertIs(args.func, cli.cmd_web)
-        self.assertTrue(args.demo)
         self.assertEqual(args.port, 9090)
         self.assertEqual(args.host, "0.0.0.0")
 
-    def test_auto_demo_without_ports(self):
-        rc, backend = self._cmd_web(self._args(), [])
+    def test_web_uses_real_backend(self):
+        rc, backend = self._cmd_web(self._args())
         self.assertEqual(rc, 0)
-        self.assertTrue(backend.demo)
-
-    def test_pult_is_not_fleet_hardware(self):
-        # пульт RadioMaster (STMicro) — не узел ESP-сети: остаётся демо
-        rc, backend = self._cmd_web(self._args(), [self.PULT])
-        self.assertTrue(backend.demo)
-
-    def test_esp_port_switches_to_real(self):
-        rc, backend = self._cmd_web(self._args(), [self.ESP])
-        self.assertFalse(backend.demo)
         self.assertIsInstance(backend, be.RealBackend)
-
-    def test_explicit_demo_wins(self):
-        rc, backend = self._cmd_web(self._args("--demo"), [self.ESP])
-        self.assertTrue(backend.demo)
-
-    def test_real_flag_wins(self):
-        rc, backend = self._cmd_web(self._args("--real"), [])
-        self.assertFalse(backend.demo)
-
-    def test_registry_counts_as_hardware(self):
-        with tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False) as f:
-            f.write("name,port,busid\ngnd,/dev/ttyACM9,1-7\n")
-            path = f.name
-        try:
-            args = cli.build_parser().parse_args(["--nodes-file", path, "web"])
-            rc, backend = self._cmd_web(args, [])
-        finally:
-            os.unlink(path)
-        self.assertFalse(backend.demo)
 
 
 if __name__ == "__main__":

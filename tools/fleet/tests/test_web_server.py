@@ -1,6 +1,6 @@
 """Интеграционные тесты HTTP API и статики веб-интерфейса (web/server.py).
 
-Поднимается настоящий ThreadingHTTPServer на свободном порте с DemoBackend
+Поднимается настоящий ThreadingHTTPServer на свободном порте с FakeBackend
 (железо отключено) — запросы идут по HTTP через urllib.
 """
 
@@ -56,7 +56,7 @@ def wait_job(base, job_id, timeout=10.0):
 class TestWebServer(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.backend = be.DemoBackend(step_delay=0.0)
+        cls.backend = be.FakeBackend(step_delay=0.0)
         cls.server = web_server.make_server("127.0.0.1", 0, cls.backend)
         cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}"
         cls.thread = threading.Thread(target=cls.server.serve_forever,
@@ -101,7 +101,7 @@ class TestWebServer(unittest.TestCase):
         code, data, _ = request(self.base + "/api/status")
         self.assertEqual(code, 200)
         self.assertTrue(data["ok"])
-        self.assertTrue(data["demo"])
+        self.assertNotIn("demo", data)
         self.assertEqual(data["nodes_registered"], 3)
 
     def test_nodes_list(self):
@@ -110,6 +110,19 @@ class TestWebServer(unittest.TestCase):
         names = [n["name"] for n in data["nodes"]]
         self.assertEqual(names, ["gnd", "air1", "air2"])
         self.assertEqual(data["nodes"][0]["chip"], "ESP32-S3")
+
+    def test_nodecmd(self):
+        code, data, _ = request(self.base + "/api/nodecmd",
+                                {"target": "gnd", "command": "info"})
+        self.assertEqual(code, 200)
+        self.assertTrue(data["ok"])
+        self.assertTrue(data["lines"])
+
+    def test_nodecmd_unknown_node_400(self):
+        code, data, _ = request(self.base + "/api/nodecmd",
+                                {"target": "нет_такого", "command": "info"})
+        self.assertEqual(code, 400)
+        self.assertFalse(data["ok"])
 
     def test_nodes_refresh_job(self):
         code, data, _ = request(self.base + "/api/nodes/refresh", {})
@@ -157,7 +170,7 @@ class TestWebServer(unittest.TestCase):
 
     def test_job_log_incremental_after(self):
         # лог читается инкрементально: ?after=N отдаёт только хвост
-        cls_backend = be.DemoBackend(step_delay=0.02)
+        cls_backend = be.FakeBackend(step_delay=0.02)
         srv = web_server.make_server("127.0.0.1", 0, cls_backend)
         base = f"http://127.0.0.1:{srv.server_address[1]}"
         threading.Thread(target=srv.serve_forever, daemon=True).start()

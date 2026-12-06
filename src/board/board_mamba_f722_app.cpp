@@ -333,6 +333,11 @@ void led_toggle()
     HAL_GPIO_TogglePin(GPIOC, GPIO_PIN_14);
 }
 
+void led_set(bool on)
+{
+    led_write(on);
+}
+
 // Пин-выход (GPIO push-pull, HIGH speed) — моторы DShot.
 void gpio_out_pin(GPIO_TypeDef *port, uint16_t pin)
 {

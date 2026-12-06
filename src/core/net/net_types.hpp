@@ -55,6 +55,9 @@ enum MsgType : uint8_t {
     kMsgPing = 0x02,        // проверка связи
     kMsgPong = 0x03,
     kMsgAck = 0x04,         // подтверждение (эхо seq принятого кадра)
+    kMsgChannelSwitch = 0x05,  // координация канала транспорта (см. net_node.hpp)
+    kMsgRpcRequest = 0x06,     // удалённая консоль: запрос команды (net_node.hpp)
+    kMsgRpcResponse = 0x07,    // удалённая консоль: ответ команды
     kMsgTelemetry = 0x10,   // потоковая телеметрия (best-effort)
     kMsgCommand = 0x11,     // команды (need_ack)
     kMsgMission = 0x12,     // части миссии (фрагментация, need_ack)

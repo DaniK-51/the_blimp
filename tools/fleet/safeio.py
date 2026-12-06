@@ -178,7 +178,9 @@ def probe_port(port: str, timeout: float = 10.0) -> PortProbe:
 def open_serial(port: str, baud: int = 57600, timeout: float = 0.2):
     """Открыть serial-порт (ПОСЛЕ probe_port()!).
 
-    DTR/RTS не поднимаются до/при открытии — чтобы не дёргать автосброс ESP32.
+    DTR/RTS — оба ПОДНЯТЫ (дефолт pyserial): на схеме автосброса наших
+    ESP-плат именно это безопасное состояние; вариант dtr=False/rts=False
+    дёргает EN и ресетит узел при каждом подключении (проверено на стенде).
     Порт — локальный (/dev/ttyACM0) либо serial-over-IP URL (rfc2217://...,
     socket://...). Возвращает объект serial.Serial.
     """
@@ -189,8 +191,8 @@ def open_serial(port: str, baud: int = 57600, timeout: float = 0.2):
     if is_network_port(port):
         ser = serial.serial_for_url(port, baudrate=baud, timeout=timeout)
         try:
-            ser.dtr = False
-            ser.rts = False
+            ser.dtr = True
+            ser.rts = True
         except Exception:  # noqa: BLE001 — не все шлюзы поддерживают control lines
             pass
         return ser
@@ -198,8 +200,8 @@ def open_serial(port: str, baud: int = 57600, timeout: float = 0.2):
     ser.port = port
     ser.baudrate = baud
     ser.timeout = timeout
-    ser.dtr = False
-    ser.rts = False
+    ser.dtr = True
+    ser.rts = True
     ser.open()
     return ser
 

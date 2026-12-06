@@ -23,12 +23,22 @@
 
 namespace blimp::net {
 
+// Протухание соседей по умолчанию: без HELLO дольше этого времени сосед
+// удаляется из таблицы (см. NetConfig::neighbor_timeout_ms). Требование
+// стенда: потеря соседа — не более 500 мс.
+constexpr uint32_t kNeighborTimeoutDefaultMs = 400;
+
 // Конфигурация узла (в прошивке — из blimp_config.h, интеграционный слой).
 struct NetConfig {
     uint16_t node_id = kNodeBroadcast;  // уникален в сети (не 0xFFFF!)
     uint8_t ttl = 8;                    // стартовый TTL исходящих кадров
     uint8_t ack_attempts = 3;           // всего передач кадра с need_ack (>=1)
     uint32_t ack_timeout_ms = 500;      // пауза между повторами
+    uint32_t neighbor_timeout_ms = kNeighborTimeoutDefaultMs;  // протухание соседей
+    // Стартовое значение seq: после ребута счётчик начинается сначала, и
+    // новые кадры совпадают со старыми (src, seq) в дедуп-кеше соседей —
+    // задаём случайное (на железе — из RNG). На хосте по умолчанию 0.
+    uint16_t seq_start = 0;
 };
 
 class Router {
@@ -36,7 +46,6 @@ public:
     static constexpr size_t kMaxPending = 8;       // кадры, ожидающие ACK
     static constexpr size_t kMaxNeighbors = 16;    // таблица соседей (HELLO)
     static constexpr size_t kDedupCacheSize = 32;  // кеш (src, seq)
-    static constexpr uint32_t kNeighborTimeoutMs = 15000;
 
     // Обработчик доставки приложению. Message.data валиден только на время
     // вызова (копируйте при необходимости).
@@ -45,6 +54,7 @@ public:
     Router(const NetConfig &cfg, Transport &transport)
         : cfg_(cfg), transport_(transport)
     {
+        seq_ = cfg.seq_start == kSeqInvalid ? 0 : cfg.seq_start;
     }
 
     /* ==================== Передача ==================== */
@@ -202,7 +212,8 @@ public:
         reassembler_.tick(now_ms);
         for (size_t i = 0; i < kMaxNeighbors; ++i) {
             if (neighbors_[i].active &&
-                now_ms - neighbors_[i].entry.last_seen_ms > kNeighborTimeoutMs) {
+                now_ms - neighbors_[i].entry.last_seen_ms >
+                    cfg_.neighbor_timeout_ms) {
                 neighbors_[i].active = false;
             }
         }

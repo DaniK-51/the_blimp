@@ -22,7 +22,7 @@ from safeio import RunResult, run
 
 # где лежит esptool (вне репозитория, см. backlog/fleet-tool.md)
 DEFAULT_ESPTOOL_CANDIDATES = (
-    "/home/daniyar/blimp-tools-venv/bin/esptool",
+    "/home/daniyar/blimp-workspace/blimp-tools-venv/bin/esptool",
     "esptool",
 )
 

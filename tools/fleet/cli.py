@@ -197,6 +197,8 @@ def cmd_flash(args) -> int:
 
 
 def cmd_ota(args) -> int:
+    if args.via == "blimpnet":
+        return _cmd_ota_blimpnet(args)
     try:
         defs = _resolve_defs(args)
     except nodes_mod.NodeError as e:
@@ -418,37 +420,48 @@ def cmd_cmd(args) -> int:
 # ---------------------------------------------------------------- web
 
 
-# USB-VID'ы наших ESP-узлов (CH343 и встроенный USB Espressif; см. doctor)
-FLEET_USB_VIDS = (0x1A86, 0x303A)
-
-
-def _has_fleet_hardware(nodes_file: str | None = None) -> bool:
-    """Есть ли узлы сети: реестр nodes.csv либо USB-порты наших ESP-точек.
-
-    Посторонние устройства (пульт RadioMaster и т.п.) — не узлы сети,
-    для веб-интерфейса это «железа нет» (включается демо-режим).
-    """
-    if nodes_mod.load_registry(nodes_file):
-        return True
-    return any(p.vid in FLEET_USB_VIDS for p in list_serial_ports())
-
-
 def cmd_web(args) -> int:
     """Веб-интерфейс: тот же бэкенд (ядро), что и CLI, поверх HTTP."""
     from web import backend as web_backend  # лениво: web.backend импортирует cli
     from web import server as web_server
 
-    demo = args.demo or (not args.real and not _has_fleet_hardware(args.nodes_file))
-    if demo and not args.demo:
-        print("узлов сети не найдено — включён демо-режим (--real — принудительно реальные узлы)")
-    if demo:
-        backend = web_backend.DemoBackend()
-    else:
-        backend = web_backend.RealBackend(
-            esptool_binary=args.esptool,
-            release_root=Path(args.release_root) if args.release_root else None,
-            nodes_file=args.nodes_file, baud=args.baud)
+    backend = web_backend.RealBackend(
+        esptool_binary=args.esptool,
+        release_root=Path(args.release_root) if args.release_root else None,
+        nodes_file=args.nodes_file, baud=args.baud)
     return web_server.run_server(args.host, args.port, backend)
+
+
+# ---------------------------------------------------------------- ota (blimpnet)
+
+
+def _cmd_ota_blimpnet(args) -> int:
+    """Прошивка узла по воздуху через шлюз-соседа (blimpnet FILE_*).
+
+    node — node id цели (напр. 0x0011), --gateway — порт шлюза (узел на USB
+    с нашей прошивкой), --fw — файл образа .bin.
+    """
+    import ota as ota_mod
+
+    if not args.gateway or not args.node:
+        print("для --via blimpnet нужны node (id цели) и --gateway (порт шлюза)",
+              file=sys.stderr)
+        return 2
+    try:
+        target = int(args.node, 0)
+    except ValueError:
+        print(f"для --via blimpnet node — это node id цели (напр. 0x0011), "
+              f"получено: {args.node}", file=sys.stderr)
+        return 2
+    image = Path(args.fw).read_bytes()
+    try:
+        ota_mod.ota_update(args.gateway, target, image,
+                           log=lambda m: print(m, flush=True))
+    except ota_mod.OtaError as e:
+        print(f"  ошибка: {e}")
+        return 1
+    print("  итог: ok, узел перезагрузится")
+    return 0
 
 
 # ---------------------------------------------------------------- argparse
@@ -513,8 +526,13 @@ def build_parser() -> argparse.ArgumentParser:
                    help="'dronebridge' (релиз), путь к app-образу .bin или каталогу с бинарями")
     p.add_argument("--variant", default=None,
                    help="вариант релиза (по умолчанию — имя чипа)")
-    p.add_argument("--via", choices=("auto", "serial", "http"), default="auto",
-                   help="транспорт: auto, serial (serial-over-IP/USB без стирания) или http (OTA)")
+    p.add_argument("--via", choices=("auto", "serial", "http", "blimpnet"),
+                   default="auto",
+                   help="транспорт: auto, serial (serial-over-IP/USB без стирания), "
+                        "http (OTA) или blimpnet (по воздуху через шлюз-соседа)")
+    p.add_argument("--gateway", default=None, metavar="PORT",
+                   help="для --via blimpnet: порт шлюза (узел на USB с нашей "
+                        "прошивкой); node — node id цели (напр. 0x0011)")
     p.add_argument("--http", default=None, metavar="HOST",
                    help="адрес HTTP API узла (иначе — host из реестра)")
     p.add_argument("--timeout", type=float, default=300.0,
@@ -588,11 +606,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="адрес сервера (по умолчанию 127.0.0.1)")
     p.add_argument("--port", type=int, default=8080,
                    help="порт сервера (по умолчанию 8080)")
-    p.add_argument("--demo", action="store_true",
-                   help="демо-данные без железа (синтетические узлы/трафик)")
-    p.add_argument("--real", action="store_true",
-                   help="реальные узлы, даже если serial-портов нет")
     p.set_defaults(func=cmd_web)
+
 
     return ap
 

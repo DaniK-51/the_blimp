@@ -20,7 +20,6 @@
   header h1 .blink { color: var(--accent); }
   .badge { padding: 2px 10px; border-radius: 10px; font-size: 12px;
            background: var(--panel2); border: 1px solid var(--line); }
-  .badge.demo { color: var(--warn); border-color: var(--warn); }
   nav { display: flex; gap: 6px; margin-left: auto; flex-wrap: wrap; }
   nav button { background: var(--panel2); color: var(--muted); border: 1px solid var(--line);
                padding: 7px 14px; border-radius: 6px; cursor: pointer; font-size: 14px; }
@@ -111,6 +110,16 @@
     </table>
     <div class="muted" id="nodes-empty" style="display:none">
       узлов нет — нажмите «Обновить» (опрос через esptool/HTTP)</div>
+  </div>
+  <div class="panel">
+    <h3>Команда узлу (blimpnet)</h3>
+    <div class="row">
+      <select id="nc-target"></select>
+      <input id="nc-cmd" placeholder="info / stats / neighbors / ping 0x0011 ..." size="42"
+             onkeydown="if(event.key==='Enter')runNodeCmd()">
+      <button class="act" onclick="runNodeCmd()">Выполнить</button>
+    </div>
+    <pre class="log" id="nc-out" style="display:none"></pre>
   </div>
   <div class="panel">
     <h3>лог обновления</h3>
@@ -285,11 +294,8 @@ async function loadStatus() {
   try {
     const st = await api("/api/status");
     const badge = $("mode-badge");
-    badge.textContent = st.demo ? "ДЕМО-режим" : "реальные узлы";
-    badge.classList.toggle("demo", !!st.demo);
-    $("status-note").textContent = st.demo
-      ? "железо недоступно — показаны синтетические данные"
-      : ("узлов в реестре: " + st.nodes_registered);
+    badge.textContent = "реальные узлы";
+    $("status-note").textContent = "узлов в реестре: " + st.nodes_registered;
   } catch (e) {
     $("status-note").textContent = "ошибка: " + e.message;
   }
@@ -299,12 +305,28 @@ function nodeRow(n) {
   const status = n.online
     ? '<span class="pill up">онлайн</span>'
     : '<span class="pill down">офлайн</span>';
+  const link = n.link === "espnow"
+    ? '<span class="pill">эфир</span>'
+    : '<span class="pill">USB</span>';
   const errs = (n.errors && n.errors.length)
     ? '<div class="muted" style="font-size:11px">' + esc(n.errors.join("; ")) + "</div>" : "";
+  const where = n.port
+    ? esc(n.port)
+    : "эфир через " + esc(n.via || "?") + (n.hops != null ? " · hops " + n.hops : "");
+  const nid = n.node_id != null
+    ? "<div class='muted' style='font-size:11px'>node 0x" +
+      n.node_id.toString(16).padStart(4, "0") + "</div>" : "";
+  const cfg = n.node_id != null
+    ? '<button class="act secondary" onclick="pickNodeCmd(\'' + esc(n.name) +
+      "')\">консоль</button>"
+    : (n.port
+        ? '<button class="act secondary" onclick="openNode(\'' + esc(n.name) +
+          "')\">настроить</button>"
+        : '<span class="muted" style="font-size:11px">—</span>');
   return "<tr>" +
     "<td><b>" + esc(n.name) + "</b><div class='muted' style='font-size:11px'>" +
-      esc(n.port) + "</div></td>" +
-    "<td>" + status + errs + "</td>" +
+      where + "</div>" + nid + "</td>" +
+    "<td>" + status + " " + link + errs + "</td>" +
     "<td>" + esc(n.chip || "—") +
       (n.chip_id ? "<div class='muted' style='font-size:11px'>" + esc(n.chip_id) + "</div>" : "") +
     "</td>" +
@@ -313,8 +335,7 @@ function nodeRow(n) {
     "<td>" + esc(n.mode || "—") + "</td>" +
     "<td>" + esc(n.proto || "—") + "</td>" +
     "<td>" + esc(n.baud ?? "—") + "</td>" +
-    '<td><button class="act secondary" onclick="openNode(\'' + esc(n.name) +
-      "')\">настроить</button></td>" +
+    "<td>" + cfg + "</td>" +
     "</tr>";
 }
 
@@ -333,7 +354,10 @@ async function loadNodes() {
 }
 
 function fillNodeSelects() {
-  const opts = nodesCache.map(
+  // Действия (flash/monitor/линк-тест) — только для узлов с COM-портом;
+  // узлы «по эфиру» в дашборде видны, но управляются через своего соседа.
+  const ported = nodesCache.filter((n) => n.port);
+  const opts = ported.map(
     (n) => '<option value="' + esc(n.name) + '">' + esc(n.name) +
            " (" + esc(n.port) + ")</option>").join("");
   for (const id of ["node-select", "monitor-select"]) {
@@ -342,8 +366,35 @@ function fillNodeSelects() {
     sel.innerHTML = opts;
     if (prev) sel.value = prev;
   }
-  $("nodes-list").innerHTML = nodesCache.map(
+  $("nodes-list").innerHTML = ported.map(
     (n) => '<option value="' + esc(n.name) + '">').join("");
+  // Цели команд — узлы на прошивке blimpnet (в т.ч. «по эфиру»).
+  $("nc-target").innerHTML = nodesCache.filter((n) => n.node_id != null).map(
+    (n) => '<option value="' + esc(n.name) + '">' + esc(n.name) +
+           (n.port ? "" : " (эфир)") + "</option>").join("");
+}
+
+function pickNodeCmd(name) {
+  $("nc-target").value = name;
+  $("nc-cmd").focus();
+}
+
+async function runNodeCmd() {
+  const target = $("nc-target").value;
+  const command = $("nc-cmd").value.trim();
+  const out = $("nc-out");
+  out.style.display = "block";
+  if (!target || !command) {
+    out.textContent = "выберите узел и введите команду";
+    return;
+  }
+  out.textContent = "выполняю...";
+  try {
+    const r = await api("/api/nodecmd", {target: target, command: command});
+    out.textContent = (r.lines || []).join("\n") || "(пусто)";
+  } catch (e) {
+    out.textContent = "ошибка: " + e.message;
+  }
 }
 
 async function refreshNodes() {

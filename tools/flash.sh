@@ -17,7 +17,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BIN="${1:-$ROOT/build-fw/blimp_fc.bin}"
-DFU_UTIL="${DFU_UTIL:-/home/daniyar/dfu-util/extracted/usr/bin/dfu-util}"
+DFU_UTIL="${DFU_UTIL:-/home/daniyar/blimp-workspace/dfu-util/extracted/usr/bin/dfu-util}"
 
 [ -f "$BIN" ] || { echo "Нет $BIN — соберите прошивку (cmake -B build-fw ... && cmake --build build-fw)"; exit 1; }
 [ -x "$DFU_UTIL" ] || { echo "Нет dfu-util: $DFU_UTIL (apt-get download dfu-util && dpkg-deb -x ...)"; exit 1; }

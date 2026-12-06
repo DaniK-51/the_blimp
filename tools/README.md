@@ -100,13 +100,15 @@ python3 tools/fleet provision --all             # настройки без ве
 python3 tools/fleet monitor <node>              # трафик: MAVLink/CRSF, LQ/RSSI
 python3 tools/fleet link-test --a P1 --b P2     # тест эфира туда-сюда, pass/fail
 python3 tools/fleet cmd <node> raw <hex|текст>  # сырой вывод для отладки
-python3 tools/fleet web --demo                   # веб-интерфейс той же сети: дашборд/узел/монитор/линк-тест/консоль (../backlog/fleet-web.md)
+python3 tools/fleet web                            # веб-интерфейс той же сети: дашборд/узел/монитор/линк-тест/консоль (../backlog/fleet-web.md)
 ```
 
 Узлы именуются через реестр `tools/fleet/nodes.csv` (name,port,busid) либо
 прямо путём порта. Тесты: `python3 -m unittest discover -s tools/fleet/tests`.
 Порты открываются только после изолированной проверки (защита от зомби-портов
-usbipd) — не отключайте это правило.
+usbipd) — не отключайте это правило. DTR/RTS при открытии — оба ПОДНЯТЫ
+(дефолт pyserial, см. `safeio.open_serial`): оба опущенных дёргают EN на
+схеме автосброса наших ESP-плат и ресетят узел при каждом подключении.
 
 ## 7. Консоль ESP-узла blimpnet — `tools/esp_node.py`
 

@@ -94,6 +94,10 @@ struct Telemetry {
     // RC_CHANNELS: эхо принятых ручек (мкс) — «стик-эхо», видно в GCS.
     uint16_t rc_us[rc::RcChannels::kCount] = {0};
 
+    // SERVO_OUTPUT_RAW: тяга моторов (сырые значения DShot 0..2047) — видно
+    // в GCS, что реально уходит на регуляторы (отладка стенда).
+    uint16_t motor_dshot[4] = {0, 0, 0, 0};
+
     // BLIMP_UWB_STATUS: сырой UWB-сэмпл (диалект).
     uint64_t time_us = 0;
     float uwb_m[3] = {0.0f, 0.0f, 0.0f};
@@ -126,6 +130,12 @@ public:
     // Последний принятый статус радиолинка (flow control — radio().txbuf).
     const RadioStatus &radio() const { return radio_; }
 
+    // Можно ли писать в РАДИО прямо сейчас (его буфер не переполнен).
+    // Это flow control для радиоканала: при переполнении запись в radio
+    // пропускается (кадр теряется для радио), но телеметрия для USB идёт
+    // всегда — раньше пауза радио морозила ВСЮ телеметрию и USB молчал.
+    bool radio_tx_allowed() const;
+
     // Диагностика в STATUSTEXT (severity — MAV_SEVERITY_*): фиксированная
     // очередь без динамической памяти; при переполнении новое сообщение
     // отбрасывается. Отправляется encode_due() с приоритетом над периодикой.
@@ -144,7 +154,7 @@ public:
 private:
     enum : uint8_t {
         kHeartbeat = 0, kSysStatus = 1, kLocalPosition = 2, kUwbStatus = 3,
-        kAttitude = 4, kRcChannels = 5, kMsgKinds = 6
+        kAttitude = 4, kRcChannels = 5, kServoOutput = 6, kMsgKinds = 7
     };
 
     // Применяет RC_CHANNELS_OVERRIDE к rc_ (ignore/release — прежнее значение).
@@ -160,6 +170,7 @@ private:
     size_t encode_local_position(const Telemetry &t, uint8_t *out, size_t cap);
     size_t encode_attitude(const Telemetry &t, uint8_t *out, size_t cap);
     size_t encode_rc_channels(const Telemetry &t, uint8_t *out, size_t cap);
+    size_t encode_servo_output(const Telemetry &t, uint8_t *out, size_t cap);
     size_t encode_uwb_status(const Telemetry &t, uint8_t *out, size_t cap);
     size_t encode_command_ack(uint8_t *out, size_t cap);
     size_t encode_statustext(uint8_t *out, size_t cap);
@@ -181,8 +192,8 @@ private:
     RadioStatus radio_ = {};
 
     // Рейт-планировщик.
-    uint32_t last_ms_[kMsgKinds] = {0, 0, 0, 0, 0, 0};
-    bool sent_[kMsgKinds] = {false, false, false, false, false, false};
+    uint32_t last_ms_[kMsgKinds] = {0, 0, 0, 0, 0, 0, 0};
+    bool sent_[kMsgKinds] = {false, false, false, false, false, false, false};
 
     // Ответ на последний COMMAND_LONG (один на очередь, без дин. памяти).
     bool ack_pending_ = false;
@@ -200,7 +211,6 @@ private:
 
     // Flow control по txbuf: стоп ниже BLIMP_TXBUF_PAUSE_PCT, возобновление от
     // BLIMP_TXBUF_RESUME_PCT (гистерезис). Без RADIO_STATUS отправляем всегда.
-    bool tx_paused_ = false;
 };
 
 }  // namespace blimp::mavlink

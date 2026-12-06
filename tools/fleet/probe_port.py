@@ -49,11 +49,12 @@ def main(argv):
         print("Нужен pyserial: pip install pyserial", file=sys.stderr)
         return 1
     try:
-        # DTR/RTS НЕ поднимаем: на ESP32 с автосбросом это перезагрузит узел
+        # DTR/RTS — оба ПОДНЯТЫ (дефолт pyserial): безопасное состояние для
+        # схемы автосброса наших ESP-плат; dtr=False/rts=False ресетит узел.
         ser = serial.Serial()
         ser.port = port
-        ser.dtr = False
-        ser.rts = False
+        ser.dtr = True
+        ser.rts = True
         ser.timeout = 0.2
         ser.open()
         ser.close()

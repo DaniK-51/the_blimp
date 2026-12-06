@@ -17,6 +17,7 @@ constexpr uint32_t kPeriodMs[] = {
     BLIMP_UWB_STATUS_PERIOD_MS,
     BLIMP_ATTITUDE_PERIOD_MS,
     BLIMP_RC_CHANNELS_PERIOD_MS,
+    BLIMP_SERVO_OUTPUT_PERIOD_MS,
 };
 
 // Нормализация ширины импульса [-1..1] — как в crsf::decode_rc_channels.
@@ -190,22 +191,9 @@ bool Link::due(uint8_t kind, uint32_t now_ms) const
 
 size_t Link::encode_due(uint32_t now_ms, const Telemetry &t, uint8_t *out, size_t cap)
 {
-    // Flow control по RADIO_STATUS.txbuf (свободный TX-буфер приёмника, %):
-    // стоп ниже BLIMP_TXBUF_PAUSE_PCT, возобновление от BLIMP_TXBUF_RESUME_PCT.
-    if (radio_.valid) {
-        if (!tx_paused_ && radio_.txbuf < BLIMP_TXBUF_PAUSE_PCT) {
-            tx_paused_ = true;
-        } else if (tx_paused_ && radio_.txbuf >= BLIMP_TXBUF_RESUME_PCT) {
-            tx_paused_ = false;
-        }
-    } else {
-        tx_paused_ = false;
-    }
-    if (tx_paused_) {
-        return 0;
-    }
-
     // Приоритет: ответ на команду -> диагностика -> периодика.
+    // (Flow control — НЕ здесь: см. radio_tx_allowed — он прикрывает только
+    // запись в радио, чтобы не морозить телеметрию для USB.)
     if (ack_pending_) {
         const size_t n = encode_command_ack(out, cap);
         if (n > 0) {
@@ -242,6 +230,9 @@ size_t Link::encode_due(uint32_t now_ms, const Telemetry &t, uint8_t *out, size_
         case kRcChannels:
             n = encode_rc_channels(t, out, cap);
             break;
+        case kServoOutput:
+            n = encode_servo_output(t, out, cap);
+            break;
         default:
             n = encode_uwb_status(t, out, cap);
             break;
@@ -254,6 +245,17 @@ size_t Link::encode_due(uint32_t now_ms, const Telemetry &t, uint8_t *out, size_
         return n;
     }
     return 0;
+}
+
+bool Link::radio_tx_allowed() const
+{
+    // Пропускаем запись в радио, пока его буфер не освободится >= PAUSE%.
+    // Правило без залипающегося состояния: раньше паука «залипалась» между
+    // PAUSE и RESUME и телеметрия для USB молчала навсегда.
+    if (!radio_.valid) {
+        return true;  // статуса радио нет — не гадаем, пишем
+    }
+    return radio_.txbuf >= BLIMP_TXBUF_PAUSE_PCT;
 }
 
 size_t Link::encode_heartbeat(const Telemetry &t, uint8_t *out, size_t cap)
@@ -301,6 +303,17 @@ size_t Link::encode_rc_channels(const Telemetry &t, uint8_t *out, size_t cap)
                                  t.rc_us[12], t.rc_us[13], t.rc_us[14], t.rc_us[15],
                                  0, 0,  // chan17/chan18 — не используются
                                  radio_.valid ? radio_.rssi : 0);
+    return to_buffer(msg, out, cap);
+}
+
+size_t Link::encode_servo_output(const Telemetry &t, uint8_t *out, size_t cap)
+{
+    mavlink_message_t msg = {};
+    mavlink_msg_servo_output_raw_pack(kSysId, kCompId, &msg,
+                                      static_cast<uint64_t>(t.time_us), 0,
+                                      t.motor_dshot[0], t.motor_dshot[1],
+                                      t.motor_dshot[2], t.motor_dshot[3],
+                                      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     return to_buffer(msg, out, cap);
 }
 

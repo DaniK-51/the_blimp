@@ -2,7 +2,7 @@
 
 JSON API (тела запросов/ответов — JSON; ошибки: {"ok": false, "error": ...}):
 
-  GET  /api/status             — режим (демо/реал), число узлов;
+  GET  /api/status             — состояние (число узлов);
   GET  /api/nodes              — узлы (кэш discover): чип/MAC/прошивка/режим;
   POST /api/nodes/refresh      — обновить список узлов (работа kind=discover);
   GET  /api/params             — NVS-параметры для формы (группы, enum, диапазоны);
@@ -129,6 +129,10 @@ class FleetHandler(BaseHTTPRequestHandler):
             if route == "/api/monitor/stop":
                 backend.monitor_stop()
                 return self._ok()
+            if route == "/api/nodecmd":
+                lines = backend.node_command(str(body.get("target", "")),
+                                             str(body.get("command", "")))
+                return self._ok(lines=lines)
             if route == "/api/console/run":
                 argv = str(body.get("argv", "")).split()
                 if not argv:
@@ -182,9 +186,7 @@ def run_server(host: str, port: int, backend: Backend) -> int:
     """Запустить сервер до Ctrl+C."""
     server = make_server(host, port, backend)
     real_port = server.server_address[1]
-    mode = "демо-режим (данные синтетические)" if backend.demo \
-        else "реальные узлы"
-    print(f"fleet web: http://{host}:{real_port}/  [{mode}]", flush=True)
+    print(f"fleet web: http://{host}:{real_port}/  [реальные узлы]", flush=True)
     print("Ctrl+C — остановить", flush=True)
     try:
         server.serve_forever()

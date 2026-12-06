@@ -36,7 +36,7 @@ TEST(motor_output_disarmed_is_stop)
 {
     MotorOutput mo;
     const float mix[4] = {1.0f, 1.0f, 1.0f, 1.0f};
-    mo.update(mix, blimp::failsafe::Action::None);
+    mo.update(mix, blimp::failsafe::Action::None, 0.01f);
     for (size_t i = 0; i < blimp::motors::kMotors; ++i) {
         CHECK(mo.throttle(i) == 0);
         CHECK(mo.frame(i) == 0x0000);
@@ -49,7 +49,9 @@ TEST(motor_output_arming_maps_range)
     MotorOutput mo;
     mo.set_armed(true);
     const float mix[4] = {1.0f, 0.5f, 0.0f, 2.0f};
-    mo.update(mix, blimp::failsafe::Action::None);
+    for (int i = 0; i < 300; ++i) {  // 3 с — сглаживание вышло на цель
+        mo.update(mix, blimp::failsafe::Action::None, 0.01f);
+    }
     CHECK(mo.throttle(0) == 2047);
     CHECK(mo.throttle(1) == 1048);   // 48 + round(0.5 * 1999)
     CHECK(mo.throttle(2) == 48);     // холостой ход, не «стоп»
@@ -62,12 +64,16 @@ TEST(motor_output_hold_keeps_last)
     MotorOutput mo;
     mo.set_armed(true);
     const float mix1[4] = {0.5f, 0.5f, 0.5f, 0.5f};
-    mo.update(mix1, blimp::failsafe::Action::None);
+    for (int i = 0; i < 300; ++i) {  // вышли на 0.5
+        mo.update(mix1, blimp::failsafe::Action::None, 0.01f);
+    }
     const float mix2[4] = {1.0f, 1.0f, 1.0f, 1.0f};
-    mo.update(mix2, blimp::failsafe::Action::Hold);
+    mo.update(mix2, blimp::failsafe::Action::Hold, 0.01f);
     CHECK(mo.throttle(0) == 1048);
     // Hold закончился — смеситель снова главный.
-    mo.update(mix2, blimp::failsafe::Action::None);
+    for (int i = 0; i < 300; ++i) {
+        mo.update(mix2, blimp::failsafe::Action::None, 0.01f);
+    }
     CHECK(mo.throttle(0) == 2047);
 }
 
@@ -76,17 +82,19 @@ TEST(motor_output_kill_stops_and_disarms)
     MotorOutput mo;
     mo.set_armed(true);
     const float mix[4] = {1.0f, 1.0f, 1.0f, 1.0f};
-    mo.update(mix, blimp::failsafe::Action::None);
-    mo.update(mix, blimp::failsafe::Action::Kill);
+    mo.update(mix, blimp::failsafe::Action::None, 0.01f);
+    mo.update(mix, blimp::failsafe::Action::Kill, 0.01f);
     CHECK(!mo.armed());
     for (size_t i = 0; i < blimp::motors::kMotors; ++i) {
         CHECK(mo.throttle(i) == 0);
     }
     // Без повторного арминга тяги нет.
-    mo.update(mix, blimp::failsafe::Action::None);
+    mo.update(mix, blimp::failsafe::Action::None, 0.01f);
     CHECK(mo.throttle(0) == 0);
     mo.set_armed(true);
-    mo.update(mix, blimp::failsafe::Action::None);
+    for (int i = 0; i < 300; ++i) {
+        mo.update(mix, blimp::failsafe::Action::None, 0.01f);
+    }
     CHECK(mo.throttle(0) == 2047);
 }
 
@@ -115,7 +123,7 @@ TEST(motor_output_kill_requires_switch_cycle)
     CHECK(!mo.armed());
     // Переключатель всё ещё «вверх» — повторный арминг запрещён (латч).
     mo.update_arming(1800, Action::Hold);
-    mo.update(mix, Action::Hold);
+    mo.update(mix, Action::Hold, 0.01f);
     CHECK(!mo.armed());
     // Полный цикл: вниз (снять латч) — потом вверх.
     mo.update_arming(1100, Action::Hold);
@@ -138,12 +146,31 @@ TEST(motor_output_repeated_kills_do_not_poison_latch)
     CHECK(mo.armed());
 }
 
+TEST(motor_output_throttle_is_smoothed)
+{
+    // RC приходит ступенями: тяга должна набираться ПЛАВНО, а не скачком.
+    MotorOutput mo;
+    mo.set_armed(true);
+    const float mix[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+    mo.update(mix, blimp::failsafe::Action::None, 0.01f);
+    const uint16_t first = mo.throttle(0);
+    CHECK(first > 48);            // уже тронулся
+    CHECK(first < 2047);          // но не мгновенно в полную
+    for (int i = 0; i < 200; ++i) {  // 2 с — вышел на цель
+        mo.update(mix, blimp::failsafe::Action::None, 0.01f);
+    }
+    CHECK(mo.throttle(0) == 2047);
+    // Kill — стоп мгновенно, без сглаживания.
+    mo.update(mix, blimp::failsafe::Action::Kill, 0.01f);
+    CHECK(mo.throttle(0) == 0);
+}
+
 TEST(motor_output_disarm_clears)
 {
     MotorOutput mo;
     mo.set_armed(true);
     const float mix[4] = {1.0f, 1.0f, 1.0f, 1.0f};
-    mo.update(mix, blimp::failsafe::Action::None);
+    mo.update(mix, blimp::failsafe::Action::None, 0.01f);
     mo.set_armed(false);
     CHECK(mo.throttle(0) == 0);
 }
