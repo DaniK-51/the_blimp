@@ -453,7 +453,9 @@ void init()
     HAL_Init();
 
     // Маркеры стадий — ПОСЛЕ неё: карман должен нести стадию ПРОШЛОГО запуска.
-    boot_diagnostics_check();
+    if (boot_diagnostics_check()) {
+        jump_to_system_bootloader();  // аварийный уход в DFU (см. boot_diag.hpp)
+    }
     diag_stage(1);
 
     // Диагностика: если увидели моргание — дошли до инициализации платы.

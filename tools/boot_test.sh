@@ -19,7 +19,7 @@
 #
 # --ob : (только при подключённой плате в DFU) попытка прочитать оптион-байты
 #        BOOT_ADD0/1 через dfu-util; при неудаче — подсказка про STM32CubeProgrammer.
-# --fault : прочитать и расшифровать аварийный карман (scratch-сектор 0x08010000):
+# --fault : прочитать и расшифровать аварийный карман (scratch-сектор 0x08060000, сектор 7):
 #        причина прошлого падения/зависания (kind, CFSR/HFSR/BFAR, стадия).
 #
 # Переменные: TIMEOUT=20 (сек), PORT=/dev/ttyACM0 (явный порт вместо поиска).
@@ -113,7 +113,7 @@ PY
 read_fault() {
     if ! find_dfu; then echo "DFU не найден — нужна плата в загрузчике."; exit 1; fi
     rm -f /tmp/blimp_fault.bin
-    dfu_run -a 0 -s 0x08010000:64:force -U /tmp/blimp_fault.bin >/dev/null
+    dfu_run -a 0 -s 0x08060000:64:force -U /tmp/blimp_fault.bin >/dev/null
     python3 - /tmp/blimp_fault.bin <<'PY'
 import sys
 d = open(sys.argv[1], 'rb').read()

@@ -1,8 +1,11 @@
 // Стартовая диагностика борта: карман аварий в scratch-секторе flash,
 // аварийная индикация и обработчики fault-исключений. См. boot_diag.hpp.
 //
-// Раскладка кармана (56 байт, слоwds[15], сектор 4 = 0x08010000, 64K — ВНЕ
-// образа прошивки; читается из DFU: ./tools/boot_test.sh --fault):
+// Раскладка кармана (60 байт, words[15], сектор 7 = 0x08060000, 128K —
+// ПОСЛЕДНИЙ сектор флеша, ВНЕ образа прошивки (образ не должен заходить за
+// 0x08060000 — это закрыто линкер-скриптом, см. stm32f722_flash.ld).
+// Урок: карман жил в секторе 4 (0x08010000), куда протёк образ >64K —
+// стирание кармана уничтожало хвост прошивки. Читается: boot_test.sh --fault):
 //   [0] магия|kind (0xFFFFFFFF — без аварий); kind — см. board/diag_kind.h
 //   [1] флаги источника сброса RCC->CSR (POR/BOR/PIN/SFT/IWDG/...)
 //   [2] счётчик стартов в сессии питания
@@ -64,7 +67,7 @@ void error_led_init()
 //   [4..7] CFSR / HFSR / BFAR / MMFAR
 //   [8..12] диагностика USB прошлого запуска (см. board.hpp, g_usb_diag)
 //   [13] PC виновной инструкции (из стека исключения; сверить с blimp_fc.map)
-constexpr uint32_t kFaultScratchAddr = 0x08010000U;
+constexpr uint32_t kFaultScratchAddr = 0x08060000U;  // сектор 7 (хвост флеша)
 constexpr uint32_t kFaultMagic = 0xFA017C00U;
 
 void scratch_write(uint32_t kind, uint32_t reset_flags)
@@ -98,7 +101,7 @@ void scratch_write(uint32_t kind, uint32_t reset_flags)
     }
     FLASH_EraseInitTypeDef er = {};
     er.TypeErase = FLASH_TYPEERASE_SECTORS;
-    er.Sector = FLASH_SECTOR_4;
+    er.Sector = FLASH_SECTOR_7;
     er.NbSectors = 1;
     er.VoltageRange = FLASH_VOLTAGE_RANGE_3;
     uint32_t sector_error = 0;
