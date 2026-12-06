@@ -55,18 +55,19 @@ Link::Link()
 
 /* ==================== Приём ==================== */
 
-Event Link::parse(const uint8_t *data, size_t len)
+Event Link::parse(const uint8_t *data, size_t len, Source src)
 {
     Event events = Event::None;
     if (data == nullptr) {
         return events;
     }
+    ParserState &rx = rx_[static_cast<uint8_t>(src)];
 
     for (size_t i = 0; i < len; ++i) {
         mavlink_message_t msg = {};
         mavlink_status_t msg_status = {};
         const uint8_t framing =
-            mavlink_frame_char_buffer(&rx_msg_, &rx_status_, data[i], &msg, &msg_status);
+            mavlink_frame_char_buffer(&rx.msg, &rx.status, data[i], &msg, &msg_status);
         if (framing != MAVLINK_FRAMING_OK) {
             continue;
         }

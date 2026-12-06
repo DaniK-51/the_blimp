@@ -6,6 +6,11 @@
 
 namespace blimp::motors {
 
+uint32_t dshot_bit_cycles(uint32_t sysclk_hz, uint32_t rate_kbps)
+{
+    return rate_kbps == 0U ? 0U : sysclk_hz / (rate_kbps * 1000U);
+}
+
 uint16_t dshot_frame(uint16_t throttle, bool telemetry_request)
 {
     if (throttle > kThrottleMax) {

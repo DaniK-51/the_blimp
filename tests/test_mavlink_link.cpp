@@ -234,6 +234,29 @@ TEST(rc_override_survives_fragmented_stream)
     CHECK(link.rc().us[0] == 1600);
 }
 
+TEST(interleaved_sources_do_not_corrupt_frames)
+{
+    Link link;
+    const Telemetry t = sample_telemetry();
+    // Кадр COMMAND_LONG, разорванный пополам, а между кусками — байты
+    // ДРУГОГО источника (как мусор радиопотока внутри USB-фрагментов).
+    mavlink_message_t msg = {};
+    mavlink_msg_command_long_pack(255, 1, &msg, 1, 1,
+                                  MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN,
+                                  0, 3.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    uint8_t frame[64] = {};
+    const size_t n = mavlink_msg_to_send_buffer(frame, &msg);
+    CHECK(n > 0);
+    const size_t half = n / 2;
+    const uint8_t radio_noise[6] = {0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x11};
+    CHECK(link.parse(radio_noise, sizeof(radio_noise), Link::Source::Radio) == Event::None);
+    CHECK(link.parse(frame, half, Link::Source::Usb) == Event::None);
+    CHECK(link.parse(radio_noise, sizeof(radio_noise), Link::Source::Radio) == Event::None);
+    const Event ev = link.parse(frame + half, n - half, Link::Source::Usb);
+    CHECK(has(ev, Event::RebootBootloader));
+    (void)t;
+}
+
 TEST(radio_status_updates_link)
 {
     Link link;

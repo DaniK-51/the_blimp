@@ -129,7 +129,8 @@ int main()
         size_t rx_n = radio_uart.read(rx_buf, sizeof(rx_buf));
         blimp::mavlink::Event events = link.parse(rx_buf, rx_n);
         rx_n = usb_cdc.read(rx_buf, sizeof(rx_buf));
-        events |= link.parse(rx_buf, rx_n);
+        // У USB — свой автомат разбора: потоки радио и USB рвутся независимо.
+        events |= link.parse(rx_buf, rx_n, blimp::mavlink::Link::Source::Usb);
         if (blimp::mavlink::has(events, blimp::mavlink::Event::RcChannels)) {
             last_rc_ms = now_ms;
             have_rc = true;

@@ -50,7 +50,9 @@ void Stm32Dshot::send_frame(uint8_t motor, uint16_t frame)
 {
     const MotorPin &mp = kMotorPins[motor];
     // Бит-период и фронты (целые такты): «1» — 75% периода, «0» — 37.5%.
-    const uint32_t period = SystemCoreClock / BLIMP_DSHOT_RATE;
+    // Ставка — кбит/с (см. motors::dshot_bit_cycles — там же юнит-тесты).
+    const uint32_t period =
+        blimp::motors::dshot_bit_cycles(SystemCoreClock, BLIMP_DSHOT_RATE);
     const uint32_t one_high = period - period / 4U;   // 0.75T
     const uint32_t zero_high = period / 2U - period / 8U;  // 0.375T
 

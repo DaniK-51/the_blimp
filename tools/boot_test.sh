@@ -151,9 +151,10 @@ for name, val, shift in (("MMFSR", cfsr & 0xFF, 0), ("BFSR", (cfsr >> 8) & 0xFF,
         print(f"{name}: " + " ".join(set_bits))
 if cfsr:
     print(f"CFSR=0x{cfsr:08X}  HFSR=0x{hfsr:08X}  BFAR=0x{bfar:08X}  MMFAR=0x{mmfar:08X}")
-if len(w) > 13 and w[13] not in (0, 0xFFFFFFFF):
+# PC/LR заполняются только при fault (kind != 0): иначе это мусор .noinit.
+if magic != 0xFFFFFFFF and len(w) > 13 and w[13] not in (0, 0xFFFFFFFF):
     print(f"fault_pc = 0x{w[13]:08X}  (сверить с build-fw/blimp_fc.map — имена функций)")
-if len(w) > 14 and w[14] not in (0, 0xFFFFFFFF):
+if magic != 0xFFFFFFFF and len(w) > 14 and w[14] not in (0, 0xFFFFFFFF):
     print(f"fault_lr = 0x{w[14]:08X}")
 
 # [8..12] — диагностика USB прошлого запуска (см. board.hpp, g_usb_diag)

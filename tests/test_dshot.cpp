@@ -3,6 +3,7 @@
 #include "core/motors/motor_output.hpp"
 
 using blimp::motors::dshot_frame;
+using blimp::motors::dshot_bit_cycles;
 using blimp::motors::MotorOutput;
 
 namespace {
@@ -19,6 +20,16 @@ TEST(dshot_frame_known_vectors)
 TEST(dshot_frame_clamps_throttle)
 {
     CHECK(dshot_frame(5000, false) == dshot_frame(2047, false));
+}
+
+TEST(dshot_bit_cycles_rate_in_kbps)
+{
+    // 216 МГц / 600 кбит/с = 360 тактов/бит (1.67 мкс); ставка — КБИТ/с!
+    CHECK(blimp::motors::dshot_bit_cycles(216000000U, 600U) == 360U);
+    CHECK(blimp::motors::dshot_bit_cycles(216000000U, 300U) == 720U);
+    CHECK(blimp::motors::dshot_bit_cycles(216000000U, 150U) == 1440U);
+    CHECK(blimp::motors::dshot_bit_cycles(84000000U, 600U) == 140U);
+    CHECK(blimp::motors::dshot_bit_cycles(216000000U, 0U) == 0U);  // защита от деления на 0
 }
 
 TEST(motor_output_disarmed_is_stop)
