@@ -2,7 +2,7 @@
 
 **Дата:** 2026-11-30
 **База:** EdgeTX v2.12.6 (тег `v2.12.6`, commit `d218bfef`), семейство `taranis`, `PCB=X7`, `PCBREV=TX12MK2`, FLAVOUR `tx12mk2`, MCU STM32F407xE
-**Результат:** `edgetx-tx12mk2-cli.bin` + `edgetx-tx12mk2-bootloader-cli-fix1.bin` + патч `edgetx-cli-fix.patch` (все файлы в `/home/daniyar/edgetx-build/`)
+**Результат:** `edgetx-tx12mk2-cli.bin` + `edgetx-tx12mk2-bootloader-cli-fix1.bin` + патч `edgetx-cli-fix.patch` (все файлы в `/home/daniyar/blimp-workspace/edgetx-build/`)
 **Версия в прошивке:** radio → `edgetx-tx12mk2-2.12.6 (d218bfef)`, bootloader → `2.12.6-cli-fix1`
 
 ---
@@ -17,7 +17,7 @@ CLI на v2.12.6 «глухой» по USB-VCP из-за **двух незави
 | 2 | Windows 10/11 без ST-драйвера: дескриптор устройства `bDeviceClass=00` без IAD → usbser цепляется к MI_00 (Code 10), интерфейс данных MI_01 без драйвера (Code 28) → COM-порт есть, данных ноль в обе стороны. | **Апстрим-фикс #8082** (merged 2026-11-18, после 2.12.6) — перенесён |
 | 3 | TX-ринг CDC: `usbSerialPutc()` перезаписывает неотправленные байты, байты «в полёте» освобождаются слишком рано → крупный вывод CLI теряется/калечится. | **Апстрим-фикс #8148** (merged 2026-11-27, после 2.12.6) — перенесён |
 
-Патч: `/home/daniyar/edgetx-build/edgetx-cli-fix.patch` (5 файлов, +90/−29 строк).
+Патч: `/home/daniyar/blimp-workspace/edgetx-build/edgetx-cli-fix.patch` (5 файлов, +90/−29 строк).
 
 ---
 
@@ -186,7 +186,7 @@ void usbSerialPutc(void*, uint8_t c)
 
 ## 2. Что изменено (патч)
 
-Файл патча: **`/home/daniyar/edgetx-build/edgetx-cli-fix.patch`** (применяется к чистому `v2.12.6`,
+Файл патча: **`/home/daniyar/blimp-workspace/edgetx-build/edgetx-cli-fix.patch`** (применяется к чистому `v2.12.6`,
 `git apply edgetx-cli-fix.patch`).
 
 | Файл | Изменение |
@@ -219,7 +219,7 @@ void usbSerialPutc(void*, uint8_t c)
 ### 3.2 Команды
 
 ```bash
-cd /home/daniyar/edgetx-build
+cd /home/daniyar/blimp-workspace/edgetx-build
 
 # 1) venv для python-скриптов сборки
 python3 -m venv venv
@@ -237,19 +237,19 @@ git apply ../edgetx-cli-fix.patch
 EDGETX_VERSION_TAG=2.12.6-cli-fix1 cmake --preset firmware \
   -DPCB=X7 -DPCBREV=TX12MK2 \
   -DCMAKE_BUILD_TYPE=Release \
-  -DARM_TOOLCHAIN_DIR=/home/daniyar/edgetx-build/toolchain/xpack-arm-none-eabi-gcc-14.2.1-1.1/bin/ \
-  -DPython3_EXECUTABLE=/home/daniyar/edgetx-build/venv/bin/python
+  -DARM_TOOLCHAIN_DIR=/home/daniyar/blimp-workspace/edgetx-build/toolchain/xpack-arm-none-eabi-gcc-14.2.1-1.1/bin/ \
+  -DPython3_EXECUTABLE=/home/daniyar/blimp-workspace/edgetx-build/venv/bin/python
 
 # 5) сборка ТОЛЬКО прошивки и загрузчика (Qt/Companion не нужны)
-PATH=/home/daniyar/edgetx-build/venv/bin:$PATH cmake --build build/fw --target firmware bootloader -j12
+PATH=/home/daniyar/blimp-workspace/edgetx-build/venv/bin:$PATH cmake --build build/fw --target firmware bootloader -j12
 ```
 
 ### 3.3 Артефакты
 
 | Файл | Назначение | Размер | SHA-256 |
 |------|-----------|--------|---------|
-| `/home/daniyar/edgetx-build/edgetx-tx12mk2-cli.bin` | Полный образ: bootloader + прошивка (то, что пишется через «Write Firmware») | 522 648 B | `256dd2c2a80d8c47e7e11f7c2b93ad9b531619bfbd01daf9bcc5f980fddfaea0` |
-| `/home/daniyar/edgetx-build/edgetx-tx12mk2-bootloader-cli-fix1.bin` | Только bootloader (32 КБ регион; встроен в основной образ) | 32 120 B | `a65be8ec589ce3a016cbd26811ff5722bc44bc46da60c6917a0dddf8aad1d319` |
+| `/home/daniyar/blimp-workspace/edgetx-build/edgetx-tx12mk2-cli.bin` | Полный образ: bootloader + прошивка (то, что пишется через «Write Firmware») | 522 648 B | `256dd2c2a80d8c47e7e11f7c2b93ad9b531619bfbd01daf9bcc5f980fddfaea0` |
+| `/home/daniyar/blimp-workspace/edgetx-build/edgetx-tx12mk2-bootloader-cli-fix1.bin` | Только bootloader (32 КБ регион; встроен в основной образ) | 32 120 B | `a65be8ec589ce3a016cbd26811ff5722bc44bc46da60c6917a0dddf8aad1d319` |
 
 (Оригиналы сборки: `edgetx/build/fw/firmware.bin`, `edgetx/build/fw/bootloader.bin`.)
 

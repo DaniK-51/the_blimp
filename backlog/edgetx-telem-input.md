@@ -3,7 +3,7 @@
 **Дата:** 2026-11-30
 **База:** EdgeTX v2.12.6 (тег `v2.12.6`, commit `d218bfef`) + патч предыдущей задачи `edgetx-cli-fix.patch` (НЕ тронут, проверено побайтово), семейство `taranis`, `PCB=X7`, `PCBREV=TX12MK2`, FLAVOUR `tx12mk2`, MCU STM32F407xE
 **Версия в прошивке:** `EdgeTX (2.12.6-cli-fix1-telem-input1)`
-**Результат:** `edgetx-tx12mk2-telem-input.bin` + патчи `edgetx-telem-input.patch` (только эта задача) и `edgetx-tx12mk2-full.patch` (оба фикса целиком, vs v2.12.6) — все файлы в `/home/daniyar/edgetx-build/`
+**Результат:** `edgetx-tx12mk2-telem-input.bin` + патчи `edgetx-telem-input.patch` (только эта задача) и `edgetx-tx12mk2-full.patch` (оба фикса целиком, vs v2.12.6) — все файлы в `/home/daniyar/blimp-workspace/edgetx-build/`
 
 ---
 
@@ -100,7 +100,7 @@ Root cause односторонности — **не дефект, а нереа
 ## 5. Сборка (воспроизводимо, инструменты — как в задаче 1)
 
 ```bash
-cd /home/daniyar/edgetx-build/edgetx
+cd /home/daniyar/blimp-workspace/edgetx-build/edgetx
 
 # патч задачи 2 поверх дерева с фиксом CLI (уже применён)
 git apply ../edgetx-telem-input.patch     # для чистого v2.12.6: сначала edgetx-cli-fix.patch
@@ -108,10 +108,10 @@ git apply ../edgetx-telem-input.patch     # для чистого v2.12.6: сн�
 EDGETX_VERSION_TAG=2.12.6-cli-fix1-telem-input1 cmake --preset firmware \
   -DPCB=X7 -DPCBREV=TX12MK2 \
   -DCMAKE_BUILD_TYPE=Release \
-  -DARM_TOOLCHAIN_DIR=/home/daniyar/edgetx-build/toolchain/xpack-arm-none-eabi-gcc-14.2.1-1.1/bin/ \
-  -DPython3_EXECUTABLE=/home/daniyar/edgetx-build/venv/bin/python
+  -DARM_TOOLCHAIN_DIR=/home/daniyar/blimp-workspace/edgetx-build/toolchain/xpack-arm-none-eabi-gcc-14.2.1-1.1/bin/ \
+  -DPython3_EXECUTABLE=/home/daniyar/blimp-workspace/edgetx-build/venv/bin/python
 
-PATH=/home/daniyar/edgetx-build/venv/bin:$PATH cmake --build build/fw --target firmware bootloader -j12
+PATH=/home/daniyar/blimp-workspace/edgetx-build/venv/bin:$PATH cmake --build build/fw --target firmware bootloader -j12
 ```
 
 Тулчейн: xpack-arm-none-eabi-gcc 14.2.1 (GCC 14.2.1 — обязателен, см. отчёт задачи 1, раздел 3). Сборка проходит без предупреждений по изменённым файлам; проверены символы `telemetryMirrorInputFlush`, `telemetryMirrorReceiveData`, `telemetryMirrorAllocRxFifo` и версия в образе.
@@ -120,9 +120,9 @@ PATH=/home/daniyar/edgetx-build/venv/bin:$PATH cmake --build build/fw --target f
 
 | Файл | Назначение | Размер | SHA-256 |
 |------|-----------|--------|---------|
-| `/home/daniyar/edgetx-build/edgetx-tx12mk2-telem-input.bin` | Полный образ (bootloader + прошивка) для «Write Firmware» | 523 232 B | `c19c26bff77bc8908ede17f6f5a87c7b2a4020daf5952f572f830929b3b2f0db` |
-| `/home/daniyar/edgetx-build/edgetx-telem-input.patch` | Патч только задачи 2 (поверх v2.12.6 + `edgetx-cli-fix.patch`) | 279 строк | `aaabfbf15209437c9915ad0109d637166acb7809e724d988cefd72eb308ff1c1` |
-| `/home/daniyar/edgetx-build/edgetx-tx12mk2-full.patch` | Оба фикса целиком (применяется к чистому v2.12.6) | 517 строк | `9f41c7c7cbdf050c7e555172662359e28b528b863e85029be3e6a765846c530f` |
+| `/home/daniyar/blimp-workspace/edgetx-build/edgetx-tx12mk2-telem-input.bin` | Полный образ (bootloader + прошивка) для «Write Firmware» | 523 232 B | `c19c26bff77bc8908ede17f6f5a87c7b2a4020daf5952f572f830929b3b2f0db` |
+| `/home/daniyar/blimp-workspace/edgetx-build/edgetx-telem-input.patch` | Патч только задачи 2 (поверх v2.12.6 + `edgetx-cli-fix.patch`) | 279 строк | `aaabfbf15209437c9915ad0109d637166acb7809e724d988cefd72eb308ff1c1` |
+| `/home/daniyar/blimp-workspace/edgetx-build/edgetx-tx12mk2-full.patch` | Оба фикса целиком (применяется к чистому v2.12.6) | 517 строк | `9f41c7c7cbdf050c7e555172662359e28b528b863e85029be3e6a765846c530f` |
 | `edgetx/build/fw/bootloader.bin` | Только bootloader (встроен в основной образ; изменён косметически — порядок очистки колбэков в `serial.cpp`) | 32 132 B | `be795b84d3518007d4b885f929ddec027c5c36209475dbc5a05300081b23fa1f` |
 
 ---
