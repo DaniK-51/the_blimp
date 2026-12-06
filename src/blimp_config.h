@@ -229,7 +229,12 @@
 // TODO: таймер/каналы/пины — заглушки, уточнить по разводке платы.
 
 #ifndef BLIMP_DSHOT_RATE
-#define BLIMP_DSHOT_RATE 600U             // DShot300 или DShot600
+#define BLIMP_DSHOT_RATE 600U             // DShot150/300/600 (кбит/с)
+#endif
+
+// RC-канал переключателя арминга (1..16, нумерация как у пульта).
+#ifndef BLIMP_RC_ARM_CH
+#define BLIMP_RC_ARM_CH 5
 #endif
 #ifndef BLIMP_DSHOT_TIM
 #define BLIMP_DSHOT_TIM TIM3

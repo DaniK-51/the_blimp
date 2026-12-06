@@ -36,6 +36,12 @@ public:
     // mixer_out[i] — тяга [0..1] из смесителя; action — решение монитора.
     void update(const float *mixer_out, failsafe::Action action);
 
+    // Арминг по RC-переключателю (сигнал в мкс): подъём до >= 1700 — арминг,
+    // сброс < 1300 — разарминг (гистерезис; середина — без изменений).
+    // После Kill требуется ПОЛНЫЙ цикл переключателя: сначала вниз (снять
+    // латч), потом вверх — случайный высокий уровень моторы не включит.
+    void update_arming(uint16_t switch_us);
+
     void set_armed(bool armed);
     bool armed() const { return armed_; }
 
@@ -47,6 +53,12 @@ public:
 private:
     uint16_t out_[kMotors] = {0, 0, 0, 0};
     bool armed_ = false;
+    bool switch_high_ = false;
+    bool kill_latched_ = false;
 };
+
+// Пороги переключателя арминга, мкс.
+constexpr uint16_t kArmSwitchUs = 1700;
+constexpr uint16_t kDisarmSwitchUs = 1300;
 
 }  // namespace blimp::motors

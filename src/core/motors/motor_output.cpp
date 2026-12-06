@@ -30,10 +30,27 @@ void MotorOutput::set_armed(bool armed)
     }
 }
 
+void MotorOutput::update_arming(uint16_t switch_us)
+{
+    if (switch_us < kDisarmSwitchUs) {
+        switch_high_ = false;
+        kill_latched_ = false;
+        set_armed(false);
+    } else if (switch_us >= kArmSwitchUs && !switch_high_) {
+        // Фронт подъёма: арминг — если не было Kill (иначе нужен цикл вниз).
+        switch_high_ = true;
+        if (!kill_latched_) {
+            set_armed(true);
+        }
+    }
+}
+
 void MotorOutput::update(const float *mixer_out, failsafe::Action action)
 {
     if (action == failsafe::Action::Kill) {
-        // Критическая ситуация: моторы в ноль, разарминг — нужен повторный арминг.
+        // Критическая ситуация: моторы в ноль, разарминг — нужен повторный
+        // арминг полным циклом переключателя (см. update_arming).
+        kill_latched_ = true;
         set_armed(false);
         return;
     }

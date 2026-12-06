@@ -333,6 +333,27 @@ void led_toggle()
     HAL_GPIO_TogglePin(GPIOC, GPIO_PIN_14);
 }
 
+// Пин-выход (GPIO push-pull, HIGH speed) — моторы DShot.
+void gpio_out_pin(GPIO_TypeDef *port, uint16_t pin)
+{
+    gpio_clock_enable(port);
+    GPIO_InitTypeDef gpio = {};
+    gpio.Mode = GPIO_MODE_OUTPUT_PP;
+    gpio.Pull = GPIO_NOPULL;
+    gpio.Speed = GPIO_SPEED_FREQ_HIGH;
+    gpio.Pin = pin;
+    HAL_GPIO_Init(port, &gpio);
+    HAL_GPIO_WritePin(port, pin, GPIO_PIN_RESET);  // idle LOW
+}
+
+void dshot_pins_init()
+{
+    gpio_out_pin(BLIMP_DSHOT_M1_PORT, BLIMP_DSHOT_M1_PIN);
+    gpio_out_pin(BLIMP_DSHOT_M2_PORT, BLIMP_DSHOT_M2_PIN);
+    gpio_out_pin(BLIMP_DSHOT_M3_PORT, BLIMP_DSHOT_M3_PIN);
+    gpio_out_pin(BLIMP_DSHOT_M4_PORT, BLIMP_DSHOT_M4_PIN);
+}
+
 void imu_spi_pins_init()
 {
     gpio_clock_enable(BLIMP_IMU_SPI_SCK_PORT);
@@ -470,8 +491,11 @@ void init()
     // SPI IMU: пины (тактирование периферии — в драйвере imu_icm42688).
     imu_spi_pins_init();
 
+    // Моторы DShot ×4 (драйвер — drivers/dshot_stm32).
+    dshot_pins_init();
+
     // TODO: включить тактирование и сконфигурировать пины по blimp_config.h:
-    //   BLIMP_DSHOT_* (моторы), BLIMP_BATT_ADC_* (батарея).
+    //   BLIMP_BATT_ADC_* (батарея).
 
     // Стадия: пины готовы.
     led_blink(1);

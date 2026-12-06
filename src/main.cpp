@@ -19,6 +19,7 @@
 #include "core/mavlink/link.hpp"
 #include "core/mixer/mixer.hpp"
 #include "core/motors/motor_output.hpp"
+#include "drivers/dshot_stm32.hpp"
 #include "drivers/imu_icm42688.hpp"
 #include "drivers/uart_stm32.hpp"
 #include "drivers/usb_cdc_stm32.hpp"
@@ -54,6 +55,7 @@ blimp::mavlink::Link link;
 blimp::drivers::Stm32Uart radio_uart(BLIMP_RADIO_UART, BLIMP_RADIO_UART_BAUD);
 blimp::drivers::UsbCdc usb_cdc;
 blimp::drivers::Icm42688 imu;
+blimp::drivers::Stm32Dshot dshot;
 
 }  // namespace
 
@@ -82,6 +84,11 @@ int main()
     const bool imu_ok = imu.init();
     link.log_status(imu_ok ? MAV_SEVERITY_INFO : MAV_SEVERITY_ERROR,
                     imu_ok ? "imu icm42688: ok" : "imu icm42688: FAIL");
+
+    // DShot-вывод моторов (пины — board::dshot_pins_init).
+    const bool dshot_ok = dshot.init();
+    link.log_status(dshot_ok ? MAV_SEVERITY_INFO : MAV_SEVERITY_ERROR,
+                    dshot_ok ? "dshot: ok" : "dshot: FAIL");
 
     // Стадия: драйверы инициализированы (итого 5 моргов до этого места).
     // Далее — heartbeat: мигаем 2 Гц в основном цикле.
@@ -166,10 +173,15 @@ int main()
         const blimp::mixer::Axes axes = controller.update(estimator.state(), setpoint, dt_s);
         float motors[blimp::mixer::Mixer::kMotors] = {0.0f, 0.0f, 0.0f, 0.0f};
         mixer.mix(axes, motors);
-        // Политика вывода: арминг + действия failsafe поверх смесителя.
+        // Политика вывода: арминг по RC-переключателю + действия failsafe
+        // поверх смесителя; кадры DShot уходят на моторы каждый тик.
+        motor_output.update_arming(link.rc().us[BLIMP_RC_ARM_CH - 1]);
         motor_output.update(motors, action);
-        // TODO(A5): вывести motor_output.frame(i) в DShot-драйвер (TIM3/TIM1+DMA),
-        // арминг — по RC-переключателю/жесту (motor_output.set_armed).
+        uint16_t frames[blimp::motors::kMotors];
+        for (size_t i = 0; i < blimp::motors::kMotors; ++i) {
+            frames[i] = motor_output.frame(i);
+        }
+        dshot.send(frames);
 
         // 5. Телеметрия наружу (link с рейт-планировщиком и flow control).
         blimp::mavlink::Telemetry tlm;

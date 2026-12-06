@@ -79,6 +79,39 @@ TEST(motor_output_kill_stops_and_disarms)
     CHECK(mo.throttle(0) == 2047);
 }
 
+TEST(motor_output_arming_switch_edges)
+{
+    MotorOutput mo;
+    const float mix[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+    mo.update_arming(1500);  // середина — без изменений
+    CHECK(!mo.armed());
+    mo.update_arming(1800);  // фронт вверх — арминг
+    CHECK(mo.armed());
+    mo.update_arming(1500);  // середина — состояние держится
+    CHECK(mo.armed());
+    mo.update_arming(1100);  // вниз — разарминг
+    CHECK(!mo.armed());
+    (void)mix;
+}
+
+TEST(motor_output_kill_requires_switch_cycle)
+{
+    MotorOutput mo;
+    const float mix[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+    mo.update_arming(1800);
+    CHECK(mo.armed());
+    mo.update(mix, blimp::failsafe::Action::Kill);
+    CHECK(!mo.armed());
+    // Переключатель всё ещё «вверх» — повторный арминг запрещён (латч).
+    mo.update_arming(1800);
+    mo.update(mix, blimp::failsafe::Action::None);
+    CHECK(!mo.armed());
+    // Полный цикл: вниз (снять латч) — потом вверх.
+    mo.update_arming(1100);
+    mo.update_arming(1800);
+    CHECK(mo.armed());
+}
+
 TEST(motor_output_disarm_clears)
 {
     MotorOutput mo;
