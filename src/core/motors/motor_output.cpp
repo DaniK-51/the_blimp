@@ -35,14 +35,22 @@ void MotorOutput::set_armed(bool armed)
     }
 }
 
-void MotorOutput::update_arming(uint16_t switch_us)
+void MotorOutput::update_arming(uint16_t switch_us, failsafe::Action action)
 {
+    if (action == failsafe::Action::Kill) {
+        // Критическая ситуация: стоп + запрет повторного арминга до цикла
+        // переключателем (латч снимается положением «вниз» — ниже).
+        kill_latched_ = true;
+        set_armed(false);
+    }
     if (switch_us < kDisarmSwitchUs) {
+        // «Вниз»: разарминг и снятие латча — после обработки Kill, чтобы
+        // периодические Kill (паузы радиолинка) не отравляли латч.
         switch_high_ = false;
         kill_latched_ = false;
         set_armed(false);
     } else if (switch_us >= kArmSwitchUs && !switch_high_) {
-        // Фронт подъёма: арминг — если не было Kill (иначе нужен цикл вниз).
+        // Фронт подъёма: арминг — если латч не взведён.
         switch_high_ = true;
         if (!kill_latched_) {
             set_armed(true);
@@ -53,9 +61,7 @@ void MotorOutput::update_arming(uint16_t switch_us)
 void MotorOutput::update(const float *mixer_out, failsafe::Action action)
 {
     if (action == failsafe::Action::Kill) {
-        // Критическая ситуация: моторы в ноль, разарминг — нужен повторный
-        // арминг полным циклом переключателя (см. update_arming).
-        kill_latched_ = true;
+        // Страховка: при Kill тяга всегда в ноль (латч — в update_arming).
         set_armed(false);
         return;
     }

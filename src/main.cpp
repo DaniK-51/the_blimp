@@ -104,6 +104,7 @@ int main()
     uint32_t last_rc_ms = last_ms;
     uint32_t last_led_ms = last_ms;
     bool have_rc = false;       // был ли хоть один RC_CHANNELS_OVERRIDE
+    bool armed_logged = false;  // прошлое состояние арма (для STATUSTEXT)
     uint32_t reboot_at_ms = 0;  // 0 — сброс не запрошен (события Reboot/DFU)
     bool reboot_to_bl = false;  // запрошен вход в bootloader (DFU)
     while (true) {
@@ -115,10 +116,16 @@ int main()
         const float dt_s = static_cast<float>(now_ms - last_ms) * 1e-3f;
         last_ms = now_ms;
 
-        // Heartbeat LED0: жив — мигаем 2 Гц (главный признак жизни прошивки).
-        if (now_ms - last_led_ms >= 500U) {
+        // Индикатор арма (LED0): вооружён — горит постоянно; нет — heartbeat 2 Гц.
+        if (motor_output.armed()) {
+            blimp::board::led_set(true);
+        } else if (now_ms - last_led_ms >= 500U) {
             last_led_ms = now_ms;
             blimp::board::led_toggle();
+        }
+        if (motor_output.armed() != armed_logged) {
+            armed_logged = motor_output.armed();
+            link.log_status(MAV_SEVERITY_INFO, armed_logged ? "ARMED" : "DISARMED");
         }
 
         // 1. Ввод: MAVLink-поток от ELRS-приёмника (UART) и из USB CDC -> link:
@@ -176,7 +183,7 @@ int main()
         mixer.mix(axes, motors);
         // Политика вывода: арминг по RC-переключателю + действия failsafe
         // поверх смесителя; кадры DShot уходят на моторы каждый тик.
-        motor_output.update_arming(link.rc().us[BLIMP_RC_ARM_CH - 1]);
+        motor_output.update_arming(link.rc().us[BLIMP_RC_ARM_CH - 1], action);
         motor_output.update(motors, action);
         uint16_t frames[blimp::motors::kMotors];
         for (size_t i = 0; i < blimp::motors::kMotors; ++i) {

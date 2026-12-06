@@ -93,33 +93,48 @@ TEST(motor_output_kill_stops_and_disarms)
 TEST(motor_output_arming_switch_edges)
 {
     MotorOutput mo;
-    const float mix[4] = {1.0f, 1.0f, 1.0f, 1.0f};
-    mo.update_arming(1500);  // середина — без изменений
+    using blimp::failsafe::Action;
+    mo.update_arming(1500, Action::Hold);  // середина — без изменений
     CHECK(!mo.armed());
-    mo.update_arming(1800);  // фронт вверх — арминг
+    mo.update_arming(1800, Action::Hold);  // фронт вверх — арминг
     CHECK(mo.armed());
-    mo.update_arming(1500);  // середина — состояние держится
+    mo.update_arming(1500, Action::Hold);
     CHECK(mo.armed());
-    mo.update_arming(1100);  // вниз — разарминг
+    mo.update_arming(1100, Action::Hold);  // вниз — разарминг
     CHECK(!mo.armed());
-    (void)mix;
 }
 
 TEST(motor_output_kill_requires_switch_cycle)
 {
     MotorOutput mo;
     const float mix[4] = {1.0f, 1.0f, 1.0f, 1.0f};
-    mo.update_arming(1800);
+    using blimp::failsafe::Action;
+    mo.update_arming(1800, Action::Hold);
     CHECK(mo.armed());
-    mo.update(mix, blimp::failsafe::Action::Kill);
+    mo.update_arming(1800, Action::Kill);  // потеря RC на взлёте
     CHECK(!mo.armed());
     // Переключатель всё ещё «вверх» — повторный арминг запрещён (латч).
-    mo.update_arming(1800);
-    mo.update(mix, blimp::failsafe::Action::None);
+    mo.update_arming(1800, Action::Hold);
+    mo.update(mix, Action::Hold);
     CHECK(!mo.armed());
     // Полный цикл: вниз (снять латч) — потом вверх.
-    mo.update_arming(1100);
-    mo.update_arming(1800);
+    mo.update_arming(1100, Action::Hold);
+    mo.update_arming(1800, Action::Hold);
+    CHECK(mo.armed());
+}
+
+TEST(motor_output_repeated_kills_do_not_poison_latch)
+{
+    // Сценарий стенда: RC приходит только при движениях, в паузах — Kill
+    // каждый тик. Латч не должен «отравляться»: при переключателе «вниз»
+    // он снимается после каждого Kill, фронт «вверх» армит.
+    MotorOutput mo;
+    using blimp::failsafe::Action;
+    for (int i = 0; i < 100; ++i) {
+        mo.update_arming(1000, Action::Kill);  // тишина на линке, тумблер внизу
+    }
+    CHECK(!mo.armed());
+    mo.update_arming(2000, Action::Hold);  // фронт вверх при живом линке
     CHECK(mo.armed());
 }
 

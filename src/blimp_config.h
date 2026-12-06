@@ -325,8 +325,13 @@
 
 /* ==================== Failsafe: таймауты ==================== */
 
+// Таймаут «свежести» RC для failsafe (Kill при молчании). ВНИМАНИЕ: ELRS в
+// MAVLink-режиме шлёт RC_CHANNELS_OVERRIDE при ИЗМЕНЕНИЯХ (в покое кадров
+// нет секундами!) — короткий таймаут убивал арминг у неподвижного пилота.
+// 4 с покрывает паузы покоя; быстрый аварийный стоп — через ch5 вниз.
+// TODO(A7): настоящий контроль линка по RSSI/LQ из RADIO_STATUS.
 #ifndef BLIMP_RC_TIMEOUT_MS
-#define BLIMP_RC_TIMEOUT_MS 500U          // потеря RC -> Kill
+#define BLIMP_RC_TIMEOUT_MS 4000U         // потеря RC -> Kill
 #endif
 #ifndef BLIMP_UWB_TIMEOUT_MS
 #define BLIMP_UWB_TIMEOUT_MS 300U         // потеря UWB -> Hold
