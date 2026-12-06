@@ -55,6 +55,27 @@ struct Params {
     float gravity_mps2 = 9.80665f;
 };
 
+// Калибровка смещения гиро на неподвижной плате (обычно — старт борта).
+// Пока плата стоит (|ω| мал, |a| ≈ g), усредняет гиро; любое нарушение
+// условия сбрасывает окно. Результат — bias (рад/с): вычитайте из сэмпла
+// перед estimator::predict, иначе yaw заметно дрейфует (на ICM42688-P
+// измерено ~0.5°/s без калибровки).
+class GyroBiasCalibrator {
+public:
+    // Подаёт сэмпл; true — калибровка завершена (bias готов).
+    bool feed(const ImuSample &imu, float dt_s);
+    // Готовность и применение: вычитает bias из гиро сэмпла.
+    bool ready() const { return ready_; }
+    void apply(ImuSample &imu) const;
+    const float *bias_rps() const { return bias_; }
+
+private:
+    float sum_[3] = {0.0f, 0.0f, 0.0f};
+    float bias_[3] = {0.0f, 0.0f, 0.0f};
+    float window_s_ = 0.0f;
+    bool ready_ = false;
+};
+
 // Оценка состояния: IMU (ориентация) + UWB от моста (позиция).
 //
 // Представление ориентации — УГЛЫ ЭЙЛЕРА (roll/pitch/yaw, порядок ZYX /

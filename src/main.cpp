@@ -18,6 +18,7 @@
 #include "core/failsafe/failsafe.hpp"
 #include "core/mavlink/link.hpp"
 #include "core/mixer/mixer.hpp"
+#include "core/motors/motor_output.hpp"
 #include "drivers/imu_icm42688.hpp"
 #include "drivers/uart_stm32.hpp"
 #include "drivers/usb_cdc_stm32.hpp"
@@ -43,9 +44,11 @@ constexpr uint32_t kSensorUwb = MAV_SYS_STATUS_SENSOR_VISION_POSITION;
 constexpr uint32_t kSensorImu = MAV_SYS_STATUS_SENSOR_3D_GYRO | MAV_SYS_STATUS_SENSOR_3D_ACCEL;
 
 blimp::estimator::Estimator estimator;
+blimp::estimator::GyroBiasCalibrator gyro_cal;
 blimp::control::Controller controller;
 blimp::failsafe::Monitor failsafe;
 blimp::mixer::Mixer mixer;
+blimp::motors::MotorOutput motor_output;
 blimp::control::Setpoint setpoint;
 blimp::mavlink::Link link;
 blimp::drivers::Stm32Uart radio_uart(BLIMP_RADIO_UART, BLIMP_RADIO_UART_BAUD);
@@ -147,6 +150,10 @@ int main()
         //    TODO: estimator.update_uwb() от ESP-моста (UWB-позиция).
         blimp::estimator::ImuSample imu_sample;
         if (imu_ok && imu.read(imu_sample)) {
+            // Смещение гиро калибруется на стоящем борту (обычно — старт):
+            // вычитается из каждого сэмпла до estimator.predict.
+            (void)gyro_cal.feed(imu_sample, dt_s);
+            gyro_cal.apply(imu_sample);
             estimator.predict(imu_sample, dt_s);
         }
 
@@ -154,18 +161,20 @@ int main()
         const bool rc_ok = have_rc && (now_ms - last_rc_ms) < BLIMP_RC_TIMEOUT_MS;
         const blimp::failsafe::Action action = failsafe.update(
             {/*rc_ok=*/rc_ok, /*uwb_ok=*/estimator.state().uwb_valid, /*battery_ok=*/true});
-        (void)action;  // TODO: применять Kill/Hold к выходам и режиму.
 
         // 4. Управление -> смешивание -> моторы.
         const blimp::mixer::Axes axes = controller.update(estimator.state(), setpoint, dt_s);
         float motors[blimp::mixer::Mixer::kMotors] = {0.0f, 0.0f, 0.0f, 0.0f};
         mixer.mix(axes, motors);
-        (void)motors;  // TODO: motor_output.set(motors) через DShot.
+        // Политика вывода: арминг + действия failsafe поверх смесителя.
+        motor_output.update(motors, action);
+        // TODO(A5): вывести motor_output.frame(i) в DShot-драйвер (TIM3/TIM1+DMA),
+        // арминг — по RC-переключателю/жесту (motor_output.set_armed).
 
         // 5. Телеметрия наружу (link с рейт-планировщиком и flow control).
         blimp::mavlink::Telemetry tlm;
         tlm.uptime_s = now_ms / 1000U;
-        tlm.armed = false;      // TODO: состояние arm
+        tlm.armed = motor_output.armed();
         tlm.battery_mv = 0;     // TODO: ADC батареи
         tlm.time_boot_ms = now_ms;
         tlm.time_us = static_cast<uint64_t>(now_ms) * 1000ULL;
@@ -193,6 +202,10 @@ int main()
         tlm.attitude_rad[2] = estimator.state().attitude.yaw_rad;
         for (size_t i = 0; i < 3; ++i) {
             tlm.attitude_rate_rps[i] = imu_sample.gyro_rps[i];
+        }
+        // Эхо ручек («стик-эхо»): принятые RC-каналы — в телеметрию.
+        for (size_t i = 0; i < blimp::rc::RcChannels::kCount; ++i) {
+            tlm.rc_us[i] = link.rc().us[i];
         }
 
         uint8_t tx_buf[blimp::mavlink::kMaxFrameLen];

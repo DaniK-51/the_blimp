@@ -41,6 +41,7 @@ set(LD_SCRIPT "${CMAKE_SOURCE_DIR}/src/board/stm32f722_flash.ld")
 add_executable(blimp_fc
     src/main.cpp
     src/board/board_mamba_f722_app.cpp
+    src/board/boot_diag.cpp
     src/board/stm32f7xx_it.c
     src/drivers/imu_icm42688.cpp
     src/drivers/uart_stm32.cpp

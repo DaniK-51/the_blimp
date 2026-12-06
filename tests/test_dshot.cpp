@@ -1,0 +1,97 @@
+#include "test_framework.hpp"
+
+#include "core/motors/motor_output.hpp"
+
+using blimp::motors::dshot_frame;
+using blimp::motors::MotorOutput;
+
+namespace {
+
+TEST(dshot_frame_known_vectors)
+{
+    // Классические векторы DShot (11 бит тяги + бит телеметрии + CRC xor-ниббл).
+    CHECK(dshot_frame(0, false) == 0x0000);
+    CHECK(dshot_frame(1047, false) == 0x82E4);
+    CHECK(dshot_frame(0, true) == 0x0011);
+    CHECK(dshot_frame(2047, true) == 0xFFFF);
+}
+
+TEST(dshot_frame_clamps_throttle)
+{
+    CHECK(dshot_frame(5000, false) == dshot_frame(2047, false));
+}
+
+TEST(motor_output_disarmed_is_stop)
+{
+    MotorOutput mo;
+    const float mix[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+    mo.update(mix, blimp::failsafe::Action::None);
+    for (size_t i = 0; i < blimp::motors::kMotors; ++i) {
+        CHECK(mo.throttle(i) == 0);
+        CHECK(mo.frame(i) == 0x0000);
+    }
+    CHECK(!mo.armed());
+}
+
+TEST(motor_output_arming_maps_range)
+{
+    MotorOutput mo;
+    mo.set_armed(true);
+    const float mix[4] = {1.0f, 0.5f, 0.0f, 2.0f};
+    mo.update(mix, blimp::failsafe::Action::None);
+    CHECK(mo.throttle(0) == 2047);
+    CHECK(mo.throttle(1) == 1048);   // 48 + round(0.5 * 1999)
+    CHECK(mo.throttle(2) == 48);     // холостой ход, не «стоп»
+    CHECK(mo.throttle(3) == 2047);   // кламп >1
+    CHECK(mo.frame(0) == dshot_frame(2047, false));
+}
+
+TEST(motor_output_hold_keeps_last)
+{
+    MotorOutput mo;
+    mo.set_armed(true);
+    const float mix1[4] = {0.5f, 0.5f, 0.5f, 0.5f};
+    mo.update(mix1, blimp::failsafe::Action::None);
+    const float mix2[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+    mo.update(mix2, blimp::failsafe::Action::Hold);
+    CHECK(mo.throttle(0) == 1048);
+    // Hold закончился — смеситель снова главный.
+    mo.update(mix2, blimp::failsafe::Action::None);
+    CHECK(mo.throttle(0) == 2047);
+}
+
+TEST(motor_output_kill_stops_and_disarms)
+{
+    MotorOutput mo;
+    mo.set_armed(true);
+    const float mix[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+    mo.update(mix, blimp::failsafe::Action::None);
+    mo.update(mix, blimp::failsafe::Action::Kill);
+    CHECK(!mo.armed());
+    for (size_t i = 0; i < blimp::motors::kMotors; ++i) {
+        CHECK(mo.throttle(i) == 0);
+    }
+    // Без повторного арминга тяги нет.
+    mo.update(mix, blimp::failsafe::Action::None);
+    CHECK(mo.throttle(0) == 0);
+    mo.set_armed(true);
+    mo.update(mix, blimp::failsafe::Action::None);
+    CHECK(mo.throttle(0) == 2047);
+}
+
+TEST(motor_output_disarm_clears)
+{
+    MotorOutput mo;
+    mo.set_armed(true);
+    const float mix[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+    mo.update(mix, blimp::failsafe::Action::None);
+    mo.set_armed(false);
+    CHECK(mo.throttle(0) == 0);
+}
+
+}  // namespace
+
+int main()
+{
+    return testfw::run_all();
+}

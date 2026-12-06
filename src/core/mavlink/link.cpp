@@ -16,6 +16,7 @@ constexpr uint32_t kPeriodMs[] = {
     BLIMP_LOCAL_POSITION_PERIOD_MS,
     BLIMP_UWB_STATUS_PERIOD_MS,
     BLIMP_ATTITUDE_PERIOD_MS,
+    BLIMP_RC_CHANNELS_PERIOD_MS,
 };
 
 // Нормализация ширины импульса [-1..1] — как в crsf::decode_rc_channels.
@@ -237,6 +238,9 @@ size_t Link::encode_due(uint32_t now_ms, const Telemetry &t, uint8_t *out, size_
         case kAttitude:
             n = encode_attitude(t, out, cap);
             break;
+        case kRcChannels:
+            n = encode_rc_channels(t, out, cap);
+            break;
         default:
             n = encode_uwb_status(t, out, cap);
             break;
@@ -282,6 +286,20 @@ size_t Link::encode_local_position(const Telemetry &t, uint8_t *out, size_t cap)
     mavlink_msg_local_position_ned_pack(kSysId, kCompId, &msg, t.time_boot_ms,
                                         t.position_m[0], t.position_m[1], t.position_m[2],
                                         t.velocity_mps[0], t.velocity_mps[1], t.velocity_mps[2]);
+    return to_buffer(msg, out, cap);
+}
+
+size_t Link::encode_rc_channels(const Telemetry &t, uint8_t *out, size_t cap)
+{
+    mavlink_message_t msg = {};
+    mavlink_msg_rc_channels_pack(kSysId, kCompId, &msg, t.time_boot_ms,
+                                 static_cast<uint8_t>(rc::RcChannels::kCount),
+                                 t.rc_us[0], t.rc_us[1], t.rc_us[2], t.rc_us[3],
+                                 t.rc_us[4], t.rc_us[5], t.rc_us[6], t.rc_us[7],
+                                 t.rc_us[8], t.rc_us[9], t.rc_us[10], t.rc_us[11],
+                                 t.rc_us[12], t.rc_us[13], t.rc_us[14], t.rc_us[15],
+                                 0, 0,  // chan17/chan18 — не используются
+                                 radio_.valid ? radio_.rssi : 0);
     return to_buffer(msg, out, cap);
 }
 

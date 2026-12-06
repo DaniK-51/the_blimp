@@ -176,3 +176,62 @@ int main()
 {
     return testfw::run_all();
 }
+
+TEST(gyro_bias_calibrator_averages_static_sample)
+{
+    blimp::estimator::GyroBiasCalibrator cal;
+    blimp::estimator::ImuSample imu;
+    imu.gyro_rps[0] = 0.008f;
+    imu.gyro_rps[1] = -0.004f;
+    imu.gyro_rps[2] = 0.012f;
+    imu.accel_mps2[2] = 9.80665f;  // стоит на месте
+
+    bool done = false;
+    for (int i = 0; i < 250; ++i) {  // 2.5 с по 10 мс
+        done = cal.feed(imu, 0.01f);
+    }
+    CHECK(done);
+    CHECK(cal.ready());
+    CHECK_NEAR(cal.bias_rps()[0], 0.008f, 1e-5);
+    CHECK_NEAR(cal.bias_rps()[1], -0.004f, 1e-5);
+    CHECK_NEAR(cal.bias_rps()[2], 0.012f, 1e-5);
+
+    cal.apply(imu);
+    CHECK_NEAR(imu.gyro_rps[0], 0.0f, 1e-5);
+    CHECK_NEAR(imu.gyro_rps[2], 0.0f, 1e-5);
+}
+
+TEST(gyro_bias_calibrator_restarts_window_on_motion)
+{
+    blimp::estimator::GyroBiasCalibrator cal;
+    blimp::estimator::ImuSample imu;
+    imu.accel_mps2[2] = 9.80665f;
+
+    // 1.9 с неподвижно — почти готово.
+    imu.gyro_rps[2] = 0.01f;
+    for (int i = 0; i < 190; ++i) {
+        CHECK(!cal.feed(imu, 0.01f));
+    }
+    // Движение — окно сбрасывается.
+    imu.gyro_rps[2] = 1.0f;
+    CHECK(!cal.feed(imu, 0.01f));
+    imu.gyro_rps[2] = 0.01f;
+    for (int i = 0; i < 100; ++i) {  // 1.0 с — ещё не окно
+        CHECK(!cal.feed(imu, 0.01f));
+    }
+    for (int i = 0; i < 110; ++i) {  // +1.1 с — окно прошло (с запасом на float)
+        (void)cal.feed(imu, 0.01f);
+    }
+    CHECK(cal.ready());
+}
+
+TEST(gyro_bias_calibrator_requires_level_accel)
+{
+    blimp::estimator::GyroBiasCalibrator cal;
+    blimp::estimator::ImuSample imu;
+    imu.accel_mps2[2] = 2.0f * 9.80665f;  // перегрузка/манёвр — не калибруем
+    for (int i = 0; i < 300; ++i) {
+        CHECK(!cal.feed(imu, 0.01f));
+    }
+    CHECK(!cal.ready());
+}

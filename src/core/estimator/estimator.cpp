@@ -15,6 +15,59 @@ float wrap_pi(float angle_rad)
 
 }  // namespace
 
+
+namespace {
+// Окно усреднения и гейты неподвижности (см. GyroBiasCalibrator).
+constexpr float kCalibWindowS = 2.0f;
+constexpr float kCalibGyroLimitRps = 0.1f;    // |ω| каждой оси — «плата стоит»
+constexpr float kCalibAccelGateMps2 = 2.0f;   // ||a| - g| — нет манёвра
+constexpr float kGravityMps2 = 9.80665f;
+}  // namespace
+
+bool GyroBiasCalibrator::feed(const ImuSample &imu, float dt_s)
+{
+    if (ready_) {
+        return true;
+    }
+    const bool still =
+        (imu.gyro_rps[0] > -kCalibGyroLimitRps && imu.gyro_rps[0] < kCalibGyroLimitRps) &&
+        (imu.gyro_rps[1] > -kCalibGyroLimitRps && imu.gyro_rps[1] < kCalibGyroLimitRps) &&
+        (imu.gyro_rps[2] > -kCalibGyroLimitRps && imu.gyro_rps[2] < kCalibGyroLimitRps);
+    const float acc_norm2 = imu.accel_mps2[0] * imu.accel_mps2[0] +
+                            imu.accel_mps2[1] * imu.accel_mps2[1] +
+                            imu.accel_mps2[2] * imu.accel_mps2[2];
+    const float acc_err = sqrtf(acc_norm2) - kGravityMps2;
+    const bool level = acc_err > -kCalibAccelGateMps2 && acc_err < kCalibAccelGateMps2;
+    if (!still || !level) {
+        // Движение/наклон — окно начинается заново.
+        sum_[0] = sum_[1] = sum_[2] = 0.0f;
+        window_s_ = 0.0f;
+        return false;
+    }
+    for (size_t i = 0; i < 3; ++i) {
+        sum_[i] += imu.gyro_rps[i] * dt_s;
+    }
+    window_s_ += dt_s;
+    if (window_s_ < kCalibWindowS) {
+        return false;
+    }
+    for (size_t i = 0; i < 3; ++i) {
+        bias_[i] = sum_[i] / window_s_;
+    }
+    ready_ = true;
+    return true;
+}
+
+void GyroBiasCalibrator::apply(ImuSample &imu) const
+{
+    if (!ready_) {
+        return;
+    }
+    for (size_t i = 0; i < 3; ++i) {
+        imu.gyro_rps[i] -= bias_[i];
+    }
+}
+
 void Estimator::reset()
 {
     state_ = State{};

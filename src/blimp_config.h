@@ -165,6 +165,11 @@
 #ifndef BLIMP_ATTITUDE_PERIOD_MS
 #define BLIMP_ATTITUDE_PERIOD_MS 100U
 #endif
+
+// Эхо ручек (RC_CHANNELS) — тест «стик-эхо» A1: ручки пульта видны в GCS.
+#ifndef BLIMP_RC_CHANNELS_PERIOD_MS
+#define BLIMP_RC_CHANNELS_PERIOD_MS 200U
+#endif
 #ifndef BLIMP_UWB_STATUS_PERIOD_MS
 #define BLIMP_UWB_STATUS_PERIOD_MS 100U
 #endif

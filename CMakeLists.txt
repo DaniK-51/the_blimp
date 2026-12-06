@@ -13,6 +13,7 @@ add_library(blimp_core STATIC
     src/core/failsafe/failsafe.cpp
     src/core/mavlink/link.cpp
     src/core/mixer/mixer.cpp
+    src/core/motors/motor_output.cpp
     src/core/rc/crsf.cpp
 )
 target_include_directories(blimp_core PUBLIC src)
