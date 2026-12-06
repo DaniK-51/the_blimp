@@ -6,12 +6,11 @@
 
 ## ⛔ Старые решения — НЕ использовать
 
-В рабочей области есть репозитории **прошлых итераций проекта**. Они легаси,
-их код копировать и на них ориентироваться НЕЛЬЗЯ:
+Проект имеет **прошлые итерации** (ArduPilot-стек, курсовые swp/capstone). Они
+удалены из рабочей области; их код копировать и на него ориентироваться НЕЛЬЗЯ:
 
-- `../the_blimp_swp/`, `../the_blimp_capstone/` (старые курсы)
-- `/home/daniyar/blimp-workspace/legacy/ardupilot/`, `/home/daniyar/blimp-workspace/legacy/ArduMotorBlimp/` (заброшенный форк ArduPilot)
-- `/home/daniyar/blimp-workspace/legacy/blimp_build/` (старые артефакты сборки)
+- `Innopolis-Robotics-Society/the_blimp_swp`, `Innopolis-Robotics-Society/the_blimp_capstone` (старые курсы, есть на GitHub)
+- `DaniK-51/ArduMotorBlimp`, `ArduPilot/ardupilot` (заброшенный форк ArduPilot)
 
 Единственный источник истины — этот репозиторий и `../backlog/`. Прежде чем
 придумывать API — прочитай существующие заголовки `src/core/`.

@@ -27,4 +27,7 @@ ESP-узлов и инструментов (`firmware/`). Отчёты и отв
 ## Источник истины
 
 Опора в решениях — этот репозиторий и его доки. Прошлые итерации проекта
-(ArduPilot-стек, курсовые свp/capstone) перенесены в архив `../legacy/`.
+(ArduPilot-стек, курсовые swp/capstone) удалены из рабочей области; их код
+остаётся на GitHub (`Innopolis-Robotics-Society/the_blimp_swp`,
+`Innopolis-Robotics-Society/the_blimp_capstone`, `DaniK-51/ArduMotorBlimp`)
+и в решениях не используется.

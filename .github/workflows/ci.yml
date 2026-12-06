@@ -21,3 +21,34 @@ jobs:
 
       - name: SITL smoke run
         run: ./build/sim/blimp_sim --seconds 1
+
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install deps
+        run: pip install -r firmware/requirements.txt
+
+      - name: Tool tests (blimpnet + fleet)
+        run: python -m pytest firmware/tools/blimpnet/tests firmware/tools/fleet/tests
+
+  cross:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ARM toolchain
+        run: sudo apt-get update && sudo apt-get install -y gcc-arm-none-eabi
+
+      - name: Fetch HAL (STM32CubeF7, pinned)
+        run: ./firmware/scripts/fetch_hal.sh
+
+      - name: Configure
+        run: cmake -S firmware -B build-fw -DCMAKE_TOOLCHAIN_FILE="$GITHUB_WORKSPACE/firmware/cmake/toolchain-arm-none-eabi.cmake"
+
+      - name: Build firmware
+        run: cmake --build build-fw
