@@ -141,6 +141,17 @@
 // Периоды исходящей телеметрии (рейт-планировщик link). Частоты — минимально
 // достаточные: пропускная способность ELRS-MAVLink мала (~0.6–2.4 кБ/с).
 
+// Сторожевой таймер IWDG: таймаут до аварийного сброса, мс (зависание ->
+// сброс -> аварийный выход в DFU, см. board::watchdog_init).
+#ifndef BLIMP_IWDG_TIMEOUT_MS
+#define BLIMP_IWDG_TIMEOUT_MS 10000U
+#endif
+
+// Пауза в отключённом состоянии USB перед подключением (UsbCdc::init), мс.
+#ifndef BLIMP_USB_DISCONNECT_MS
+#define BLIMP_USB_DISCONNECT_MS 250U
+#endif
+
 #ifndef BLIMP_HEARTBEAT_PERIOD_MS
 #define BLIMP_HEARTBEAT_PERIOD_MS 1000U
 #endif

@@ -5,6 +5,7 @@
 
 #include "board/board.hpp"
 
+#include "board/diag_kind.h"
 #include "blimp_config.h"
 
 #include <stm32f7xx_hal.h>
@@ -125,6 +126,38 @@ uint32_t apb_prescaler(uint32_t sysclk_hz, uint32_t max_hz)
     return RCC_HCLK_DIV16;
 }
 
+// Перевод часов в «чистое» состояние: SYSCLK := HSI, PLL и HSE выключены.
+// Нужно (а) перед настройкой PLL (HAL_RCC_OscConfig отказывается её
+// перенастраивать, пока PLL — источник SYSCLK — «грязный» старт после Go из
+// ROM-DFU, AN2606) и (б) перед прыжком в system memory (AN2606 §4.1).
+// false — часы не стабилизировались в отведённый предел ожиданий.
+bool clocks_to_hsi()
+{
+    __HAL_RCC_HSI_ENABLE();
+    for (uint32_t i = 0; __HAL_RCC_GET_FLAG(RCC_FLAG_HSIRDY) == RESET; ++i) {
+        if (i > 1000000U) {
+            return false;
+        }
+    }
+    if (__HAL_RCC_GET_SYSCLK_SOURCE() != RCC_SYSCLKSOURCE_STATUS_HSI) {
+        __HAL_RCC_SYSCLK_CONFIG(RCC_SYSCLKSOURCE_HSI);
+        for (uint32_t i = 0;
+             __HAL_RCC_GET_SYSCLK_SOURCE() != RCC_SYSCLKSOURCE_STATUS_HSI; ++i) {
+            if (i > 1000000U) {
+                return false;
+            }
+        }
+    }
+    __HAL_RCC_PLL_DISABLE();
+    for (uint32_t i = 0; __HAL_RCC_GET_FLAG(RCC_FLAG_PLLRDY) != RESET; ++i) {
+        if (i > 1000000U) {
+            return false;
+        }
+    }
+    __HAL_RCC_HSE_CONFIG(RCC_HSE_OFF);
+    return true;
+}
+
 // Тактирование ядра: BLIMP_HSE_HZ (кварц) -> PLL -> BLIMP_SYSCLK_HZ.
 // PLL: VCO-вход 1 МГц (M = HSE/1МГц), P = 2; N подбирается под BLIMP_SYSCLK_HZ.
 // PLLQ = 9 -> ровно 48 МГц для USB OTG FS (нужно USB CDC).
@@ -136,32 +169,10 @@ void system_clock_config()
     constexpr uint32_t kApb1MaxHz = 54000000U;  // предел APB1 (STM32F722)
     constexpr uint32_t kApb2MaxHz = 108000000U; // предел APB2 (STM32F722)
 
-    // «Грязный» старт после Go-команды ROM-DFU (AN2606; backlog/
-    // research-boot-stm32f722.md): загрузчик оставил RCC настроенным под себя —
-    // PLL включён и является источником SYSCLK (60 МГц, свои M/N/P/Q).
-    // HAL_RCC_OscConfig отказывается переконфигурировать PLL, пока он —
-    // источник SYSCLK (возвращает HAL_ERROR, см. stm32f7xx_hal_rcc.c),
-    // и мы навсегда падали в Error_Handler ДО инициализации USB.
-    // Приводим часы к «чистому» виду до настройки: SYSCLK := HSI, PLL := off.
-    __HAL_RCC_HSI_ENABLE();
-    for (uint32_t i = 0; __HAL_RCC_GET_FLAG(RCC_FLAG_HSIRDY) == RESET; ++i) {
-        if (i > 1000000U) {
-            Error_Handler();
-        }
-    }
-    if (__HAL_RCC_GET_SYSCLK_SOURCE() != RCC_SYSCLKSOURCE_STATUS_HSI) {
-        __HAL_RCC_SYSCLK_CONFIG(RCC_SYSCLKSOURCE_HSI);
-        for (uint32_t i = 0; __HAL_RCC_GET_SYSCLK_SOURCE() != RCC_SYSCLKSOURCE_STATUS_HSI; ++i) {
-            if (i > 1000000U) {
-                Error_Handler();
-            }
-        }
-    }
-    __HAL_RCC_PLL_DISABLE();
-    for (uint32_t i = 0; __HAL_RCC_GET_FLAG(RCC_FLAG_PLLRDY) != RESET; ++i) {
-        if (i > 1000000U) {
-            Error_Handler();
-        }
+    // «Грязный» старт после Go-команды ROM-DFU: приводим часы к «чистому»
+    // виду до настройки PLL (см. clocks_to_hsi — почему это обязательно).
+    if (!clocks_to_hsi()) {
+        Error_Handler();
     }
 
     const uint32_t pllm = (BLIMP_HSE_HZ + kVcoInHz / 2U) / kVcoInHz;
@@ -252,30 +263,8 @@ void error_led_init()
     __HAL_RCC_USB_OTG_FS_FORCE_RESET();
     __HAL_RCC_USB_OTG_FS_RELEASE_RESET();
 
-    // Часы — к состоянию сброса (AN2606 §4.1 требует выключить PLL/HSE перед
-    // прыжком в system memory: загрузчик настраивает часы сам, 60 МГц).
-    __HAL_RCC_HSI_ENABLE();
-    for (uint32_t i = 0; __HAL_RCC_GET_FLAG(RCC_FLAG_HSIRDY) == RESET; ++i) {
-        if (i > 1000000U) {
-            break;
-        }
-    }
-    if (__HAL_RCC_GET_SYSCLK_SOURCE() != RCC_SYSCLKSOURCE_STATUS_HSI) {
-        __HAL_RCC_SYSCLK_CONFIG(RCC_SYSCLKSOURCE_HSI);
-        for (uint32_t i = 0;
-             __HAL_RCC_GET_SYSCLK_SOURCE() != RCC_SYSCLKSOURCE_STATUS_HSI; ++i) {
-            if (i > 1000000U) {
-                break;
-            }
-        }
-    }
-    __HAL_RCC_PLL_DISABLE();
-    for (uint32_t i = 0; __HAL_RCC_GET_FLAG(RCC_FLAG_PLLRDY) != RESET; ++i) {
-        if (i > 1000000U) {
-            break;
-        }
-    }
-    __HAL_RCC_HSE_CONFIG(RCC_HSE_OFF);
+    // Часы — к состоянию сброса (AN2606 §4.1): SYSCLK=HSI, PLL/HSE выключены.
+    (void)clocks_to_hsi();
 
     // Векторник — на загрузчик (его таблица векторов — на базе system memory).
     // ВАЖНО: у F722 НЕТ программного remap 0x00000000 (как у F4,
@@ -312,24 +301,6 @@ void error_led_init()
 //   [13] PC виновной инструкции (из стека исключения; сверить с blimp_fc.map)
 constexpr uint32_t kFaultScratchAddr = 0x08010000U;
 constexpr uint32_t kFaultMagic = 0xFA017C00U;
-
-// Ожидание flash-операции (erase/program) с закрытием гонки AHB: BSY
-// выставляется НЕ мгновенно после старта (особено на высоких тактах
-// «грязного» старта) — если сразу опросить «BSY == 0», следующая запись
-// уходит в занятый контроллер и ТЕРЯЕТСЯ либо даёт шинную ошибку
-// (IMPRECISERR -> HardFault; ловилось на железе как «в кармане отдельные
-// слова»). Ждём СТАРТ операции (BSY=1), затем ЕЁ завершения (BSY=0).
-void wait_flash_op()
-{
-    uint32_t guard = 0;
-    while ((FLASH->SR & FLASH_SR_BSY) == 0U) {
-        if (++guard > 1000000U) {
-            return;  // старт не виден — выходим, не зависаем
-        }
-    }
-    while ((FLASH->SR & FLASH_SR_BSY) != 0U) {
-    }
-}
 
 void scratch_write(uint32_t kind, uint32_t reset_flags)
 {
@@ -392,8 +363,9 @@ void watchdog_init()
 {
     IWDG->KR = 0xCCCCU;  // старт (дальше IWDG не остановить до сброса)
     IWDG->KR = 0x5555U;  // доступ к PR/RLR
-    IWDG->PR = 6U;       // делитель /256: LSI 32 кГц / 256 = 125 Гц
-    IWDG->RLR = 1250U;   // таймаут ≈ 10 с
+    IWDG->PR = 6U;  // делитель /256: LSI 32 кГц / 256 = 125 Гц
+    // Таймаут — ручка конфигурации (BLIMP_IWDG_TIMEOUT_MS): 125 Гц после /256.
+    IWDG->RLR = static_cast<uint32_t>((BLIMP_IWDG_TIMEOUT_MS * 125ULL) / 1000ULL);
     IWDG->KR = 0xAAAAU;  // перезагрузка счётчика
     while (IWDG->SR != 0U) {
     }
@@ -424,7 +396,7 @@ void boot_diagnostics_check()
 
     const bool wdg = (csr & RCC_CSR_IWDGRSTF) != 0U;
     const bool faulted = (g_diag_boot & 0xFFFFFF00U) == kDiagBootMagic;
-    const uint32_t kind = faulted ? (g_diag_boot & 0xFFU) : (wdg ? 0xFFU : 0U);
+    const uint32_t kind = faulted ? (g_diag_boot & 0xFFU) : (wdg ? BLIMP_FAULT_HANG : 0U);
     g_diag_boot = 0;
     g_diag_count = g_diag_count + 1U;
 
@@ -438,7 +410,8 @@ void boot_diagnostics_check()
     }
 
     error_led_init();
-    const uint32_t blinks = (kind == 0xFFU) ? 8U : (kind == 0xF0U) ? 6U : kind;
+    const uint32_t blinks = (kind == BLIMP_FAULT_HANG) ? 8U
+                          : (kind == BLIMP_FAULT_CLOCK) ? 6U : kind;
     const uint32_t phase = SystemCoreClock / 24U;  // ≈0.3 с фазы при любых тактах
     for (uint32_t k = 0; k < blinks; ++k) {
         HAL_GPIO_WritePin(GPIOC, GPIO_PIN_15, GPIO_PIN_RESET);  // LED горит
@@ -709,7 +682,7 @@ void Error_Handler()
     g_diag_hfsr = 0;
     g_diag_bfar = 0;
     g_diag_mmfar = 0;
-    g_diag_boot = kDiagBootMagic | 0xF0U;
+    g_diag_boot = kDiagBootMagic | BLIMP_FAULT_CLOCK;
     __DSB();
     NVIC_SystemReset();
     while (true) {

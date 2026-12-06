@@ -24,7 +24,8 @@
 Базовые сообщения `common`:
 
 - `HEARTBEAT` — живость/режим/arm;
-- `ATTITUDE_QUATERNION`, `LOCAL_POSITION_NED` — состояние;
+- `ATTITUDE` (Эйлер ZYX, рад + угловые скорости), `LOCAL_POSITION_NED` — состояние;
+  (кватернион осознанно не используется — обоснование в `core/estimator/estimator.hpp`)
 - `SYS_STATUS`, `BATTERY_STATUS` — здоровье/АКБ;
 - `STATUSTEXT` — события;
 - `COMMAND_LONG` / `COMMAND_ACK` — команды (arm, режим);

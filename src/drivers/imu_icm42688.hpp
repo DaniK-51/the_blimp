@@ -28,8 +28,6 @@ public:
     // Один сэмпл: гироскоп (рад/с) и акселерометр (м/с²), оси корпуса.
     bool read(estimator::ImuSample &out);
 
-    bool healthy() const { return ready_; }
-
 private:
     void spi_config(uint32_t polarity, uint32_t phase);
     bool write_reg(uint8_t reg, uint8_t val);

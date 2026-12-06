@@ -126,6 +126,7 @@ if magic == 0xFFFFFFFF and count == 0xFFFFFFFF:
     print("scratch пуст (стерто) — прошивка ни разу не стартовала с записью")
     raise SystemExit(0)
 kind = magic & 0xFF
+# Словарь держать в синхроне с src/board/diag_kind.h (единый источник кодов).
 names = {1: "HardFault", 2: "MemManage", 3: "BusFault", 4: "UsageFault",
          0xF0: "Error_Handler (тактирование)", 0xFF: "зависание (IWDG)"}
 if magic == 0xFFFFFFFF:

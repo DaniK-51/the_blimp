@@ -179,12 +179,14 @@ int main()
         for (size_t i = 0; i < 3; ++i) {
             tlm.position_m[i] = estimator.state().position_m[i];
             tlm.velocity_mps[i] = estimator.state().velocity_mps[i];
-            // TODO: сырой UWB-сэмпл (estimator::UwbSample) от ESP-моста.
-            tlm.uwb_m[i] = estimator.state().position_m[i];
         }
+        // Сырой UWB-сэмпл — ТОЛЬКО от ESP-моста (TODO: estimator.update_uwb).
+        // До его появления честно шлём «UWB нет», а не подменяем позицией
+        // оценщика: GCS не должен видеть фейковые данные с quality=100.
+        tlm.uwb_m[0] = tlm.uwb_m[1] = tlm.uwb_m[2] = 0.0f;
         tlm.uwb_age_ms = 0;
-        tlm.uwb_quality = estimator.state().uwb_valid ? 100 : 0;
-        tlm.uwb_valid = estimator.state().uwb_valid;
+        tlm.uwb_quality = 0;
+        tlm.uwb_valid = false;
         // Ориентация (Эйлер) + угловые скорости корпуса из IMU.
         tlm.attitude_rad[0] = estimator.state().attitude.roll_rad;
         tlm.attitude_rad[1] = estimator.state().attitude.pitch_rad;

@@ -11,7 +11,6 @@ namespace {
 
 // Регистры (Bank 0).
 constexpr uint8_t kRegTempData1 = 0x1D;   // дальше подряд: TEMP(2) ACCEL(6) GYRO(6)
-constexpr uint8_t kRegIntfConfig1 = 0x4D;
 constexpr uint8_t kRegPwrMgmt0 = 0x4E;
 constexpr uint8_t kRegGyroConfig0 = 0x4F;
 constexpr uint8_t kRegAccelConfig0 = 0x50;
@@ -120,10 +119,6 @@ bool Icm42688::init()
     // при включённых датчиках).
     (void)write_reg(kRegPwrMgmt0, kPwrAllOff);
     HAL_Delay(1);
-
-    // Страховка от «stall» гиро-вывода: INTF_CONFIG1.AFSR disable
-    // (ArduPilot PR #25332; применяет и Betaflight).
-    (void)write_reg(kRegIntfConfig1, static_cast<uint8_t>((read_reg(kRegIntfConfig1) & ~0xC0U) | 0x40U));
 
     (void)write_reg(kRegPwrMgmt0, kPwrAccelLnGyroLn);
     HAL_Delay(1);

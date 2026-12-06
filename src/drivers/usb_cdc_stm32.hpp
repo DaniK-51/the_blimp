@@ -77,8 +77,8 @@ private:
     /* ==================== EP0 ==================== */
     Ep0State ep0_state_ = Ep0State::Idle;
     uint8_t ep0_buf_[256] = {};  // ответ control-запроса (дескрипторы и пр.)
-    uint16_t ep0_in_len_ = 0;    // всего байт в ответе
-    uint16_t ep0_in_pos_ = 0;    // сколько уже ушло
+    uint16_t ep0_len_ = 0;    // всего байт в ответе
+    uint16_t ep0_pos_ = 0;    // сколько уже ушло
     // Последний control-запрос (для маршрутизации data/status stage).
     uint8_t ep0_req_type_ = 0;
     uint8_t ep0_req_ = 0;

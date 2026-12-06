@@ -215,7 +215,7 @@ bool UsbCdc::init()
     // DCTL.SDIS (soft disconnect), HAL_PCD_Start его снимет. Без заметной
     // паузы хост не успевает заметить пропадание старого (DFU) устройства и
     // не начинает перечисление заново — «Blimp FC» тогда не появится никогда.
-    constexpr uint32_t kDisconnectDelayMs = 250;
+    constexpr uint32_t kDisconnectDelayMs = BLIMP_USB_DISCONNECT_MS;
     HAL_Delay(kDisconnectDelayMs);
 
     return HAL_PCD_Start(&hpcd_) == HAL_OK;
@@ -294,29 +294,29 @@ void UsbCdc::ep0_start_in(const uint8_t *data, uint16_t total, uint16_t wlength)
         }
         std::memcpy(ep0_buf_, data, total);
     }
-    ep0_in_len_ = total;
-    if (wlength < ep0_in_len_) {
-        ep0_in_len_ = wlength;
+    ep0_len_ = total;
+    if (wlength < ep0_len_) {
+        ep0_len_ = wlength;
     }
-    ep0_in_pos_ = 0;
+    ep0_pos_ = 0;
     ep0_state_ = Ep0State::DataIn;
     ep0_in_next();
 }
 
 void UsbCdc::ep0_in_next()
 {
-    uint16_t chunk = static_cast<uint16_t>(ep0_in_len_ - ep0_in_pos_);
+    uint16_t chunk = static_cast<uint16_t>(ep0_len_ - ep0_pos_);
     if (chunk > kEp0Mps) {
         chunk = kEp0Mps;
     }
-    HAL_PCD_EP_Transmit(&hpcd_, 0x80, &ep0_buf_[ep0_in_pos_], chunk);
-    ep0_in_pos_ = static_cast<uint16_t>(ep0_in_pos_ + chunk);
+    HAL_PCD_EP_Transmit(&hpcd_, 0x80, &ep0_buf_[ep0_pos_], chunk);
+    ep0_pos_ = static_cast<uint16_t>(ep0_pos_ + chunk);
 }
 
 void UsbCdc::ep0_start_out(uint16_t wlength)
 {
-    ep0_in_len_ = wlength;
-    ep0_in_pos_ = 0;
+    ep0_len_ = wlength;
+    ep0_pos_ = 0;
     ep0_state_ = Ep0State::DataOut;
     uint16_t chunk = wlength;
     if (chunk > kEp0Mps) {
@@ -485,7 +485,7 @@ void UsbCdc::on_data_in(uint8_t epnum)
     diag_bump(blimp::board::g_usb_diag[1], 2U);  // счётчик DataIn (все EP)
     if (epnum == 0) {
         if (ep0_state_ == Ep0State::DataIn) {
-            if (ep0_in_pos_ < ep0_in_len_) {
+            if (ep0_pos_ < ep0_len_) {
                 ep0_in_next();
             } else {
                 // Данные ушли — принимаем status stage (OUT ZLP).
@@ -515,14 +515,14 @@ void UsbCdc::on_data_out(uint8_t epnum)
     if (epnum == 0) {
         if (ep0_state_ == Ep0State::DataOut) {
             // Данные control-записи приняты (целиком или куском).
-            ep0_in_pos_ = static_cast<uint16_t>(ep0_in_pos_ + kEp0Mps);
-            if (ep0_in_pos_ < ep0_in_len_) {
+            ep0_pos_ = static_cast<uint16_t>(ep0_pos_ + kEp0Mps);
+            if (ep0_pos_ < ep0_len_) {
                 // Следующий кусок (многопакетный OUT).
-                uint16_t chunk = static_cast<uint16_t>(ep0_in_len_ - ep0_in_pos_);
+                uint16_t chunk = static_cast<uint16_t>(ep0_len_ - ep0_pos_);
                 if (chunk > kEp0Mps) {
                     chunk = kEp0Mps;
                 }
-                HAL_PCD_EP_Receive(&hpcd_, 0x00, &ep0_buf_[ep0_in_pos_], chunk);
+                HAL_PCD_EP_Receive(&hpcd_, 0x00, &ep0_buf_[ep0_pos_], chunk);
                 return;
             }
             if (ep0_req_ == kCdcSetLineCoding) {

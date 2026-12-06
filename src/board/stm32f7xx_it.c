@@ -1,5 +1,7 @@
 /* Прерывания STM32F722: SysTick для HAL_GetTick + UART (драйвер uart_stm32). */
 
+#include "board/diag_kind.h"
+
 #include <stm32f7xx_hal.h>
 
 void SysTick_Handler(void)
@@ -35,31 +37,24 @@ void OTG_FS_IRQHandler(void) { blimp_usb_irq(); }
 void Error_Handler(void);
 void blimp_fault(uint32_t kind, uint32_t stacked_pc, uint32_t stacked_lr);
 
-__attribute__((naked)) void HardFault_Handler(void)
-{
-    __asm volatile("movs r0, #1\n"
-                   "ldr r1, [sp, #24]\n"  // PC виновника
-                   "ldr r2, [sp, #20]\n"  // LR (цепочка вызовов)
-                   "b blimp_fault\n");
-}
-__attribute__((naked)) void MemManage_Handler(void)
-{
-    __asm volatile("movs r0, #2\n"
-                   "ldr r1, [sp, #24]\n"
-                   "ldr r2, [sp, #20]\n"
-                   "b blimp_fault\n");
-}
-__attribute__((naked)) void BusFault_Handler(void)
-{
-    __asm volatile("movs r0, #3\n"
-                   "ldr r1, [sp, #24]\n"
-                   "ldr r2, [sp, #20]\n"
-                   "b blimp_fault\n");
-}
-__attribute__((naked)) void UsageFault_Handler(void)
-{
-    __asm volatile("movs r0, #4\n"
-                   "ldr r1, [sp, #24]\n"
-                   "ldr r2, [sp, #20]\n"
-                   "b blimp_fault\n");
-}
+/* Fault-обработчики — naked: PC виновника и LR из кадра исключения
+ * (R0-R3, R12, LR, PC, xPSR — LR по смещению 20, PC — 24) уходят в
+ * blimp_fault для кармана диагностики (см. board.hpp). */
+#define BLIMP_FAULT_HANDLER(name, kind_lit)   \
+    __attribute__((naked)) void name(void)    \
+    {                                         \
+        __asm volatile("movs r0, " kind_lit "\n" \
+                       "ldr r1, [sp, #24]\n"  \
+                       "ldr r2, [sp, #20]\n"  \
+                       "b blimp_fault\n");    \
+    }
+
+// Строковая константа для asm: kind должен раскрываться в число без суффиксов
+// (см. diag_kind.h).
+#define BLIMP_STR2(x) #x
+#define BLIMP_STR(x) BLIMP_STR2(x)
+
+BLIMP_FAULT_HANDLER(HardFault_Handler, BLIMP_STR(BLIMP_FAULT_HARDFAULT))
+BLIMP_FAULT_HANDLER(MemManage_Handler, BLIMP_STR(BLIMP_FAULT_MEMMANAGE))
+BLIMP_FAULT_HANDLER(BusFault_Handler, BLIMP_STR(BLIMP_FAULT_BUSFAULT))
+BLIMP_FAULT_HANDLER(UsageFault_Handler, BLIMP_STR(BLIMP_FAULT_USAGEFAULT))
