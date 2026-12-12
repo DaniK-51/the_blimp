@@ -127,6 +127,18 @@ def test_params_api(srv):
     assert status == 400
 
 
+def test_params_set_nan_rejected_over_http(srv):
+    """REV MAJOR-1: JSON NaN доходит до бэкенда — должен быть 400."""
+    srv.request("POST", "/api/connect", {"transport": "usb", "port": "fake"})
+    srv.fake.written.clear()
+    for bad in (float("nan"), float("inf")):
+        status, data = srv.request("POST", "/api/params/set",
+                                   {"name": "PID_ROLL_KP", "value": bad})
+        assert status == 400
+        assert data["ok"] is False
+    assert not any(f.name == "PARAM_SET" for f in srv.fake.sent())
+
+
 def test_cli_api(srv):
     srv.request("POST", "/api/connect", {"transport": "usb", "port": "fake"})
     status, data = srv.request("POST", "/api/cli", {"command": "help"})

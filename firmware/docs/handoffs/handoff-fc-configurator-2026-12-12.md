@@ -4,8 +4,12 @@
 «web-интерфейс для FC, по USB и через blimpnet, по функционалу как бетка».
 Итог: **готово** — backend + SPA (7 вкладок) + оба транспорта + параметры FC +
 тесты; аппаратно подтверждено по ОБОИМ транспортам (см. ниже). FC перепрошит
-сборкой этого дерева (`build-fw/blimp_fc.bin`, 97396 Б). Изменения **НЕ
-закоммичены** (git-операции — координатор).
+сборкой этого дерева (`build-fw/blimp_fc.bin`). Изменения **НЕ закоммичены**
+(git-операции — координатор).
+
+> **Fix-итерация по ревью (REQUEST_CHANGES: 2 MAJOR + MINOR/NIT) — закрыта**
+> (см. раздел «Fix-итерация» в конце): NaN-защита параметров, safety-release
+> гейта при обрыве/отключении + полный цикл арминга, и все MINOR/NIT.
 
 ## Что сделано
 
@@ -226,8 +230,8 @@ Setup/Motors/PID), полный список параметров в PID Tuning,
 
 ## Следующие шаги
 
-1. Координатор: ревью и коммит (Conventional Commits, англ.), напр.
-   `feat: FC web configurator (USB + blimpnet) with MAVLink param protocol and RPC pull tunnel`.
+1. Координатор: ревью fix-итерации и коммит (Conventional Commits, англ.),
+   напр. `feat: FC web configurator (USB + blimpnet) with MAVLink param protocol and RPC pull tunnel`.
 2. Задача: «сырой пайп UART0↔роутер» в прошивке esp1 (аналог `bridge`, но в
    стек, не в ESP-NOW) — снимет всю возню с RPC-опросами: транспорт станет
    обычным потоком, телеметрия — 100%.
@@ -235,3 +239,81 @@ Setup/Motors/PID), полный список параметров в PID Tuning,
    (снимает trap №1/№6 этой сессии).
 4. Мелочь: RAW_IMU в телеметрию FC (Sensors tab), сохранение параметров в
    flash (драйвер), докрутка SPA (мульти-борт, график UWB).
+
+## Fix-итерация по ревью (REQUEST_CHANGES) — 2026-12-12
+
+Все находки закрыты с тестами; прошивка перепрошита; ключевые сценарии
+перепроверены на железе (см. «Аппаратная перепроверка» ниже).
+
+### MAJOR-1 (safety): NaN/Inf в PARAM_SET → отравление контура
+
+- `src/core/mavlink/params.hpp`: `ParamTable::set` отклоняет не-конечные
+  значения (`std::isfinite`) — NaN проходил любой зажим (сравнения с NaN
+  ложны) и писался в живые `control::Params`.
+- `tools/fcweb/backend.py`: `params_set` отклоняет не-конечные значения
+  (400 на API; JSON `NaN/Infinity` принимается `json.loads` — путь реален).
+- Тесты: `param_table_rejects_non_finite`, `link_param_set_rejects_nan`
+  (эхо PARAM_VALUE — с текущим значением, значение не тронуто),
+  `test_params_set_rejects_non_finite`, `test_params_set_nan_rejected_over_http`.
+- **Железо**: NaN/+Inf/-Inf PARAM_SET по USB → PID_ROLL_KP остался 1.5,
+  обычная запись после атаки работает (1.75); API `/api/params/set` c NaN →
+  400 «значение не конечно».
+
+### MAJOR-2 (safety): safety-gate не «отпускал» RC при обрыве/отключении
+
+Две причины (обе найдены и закрыты):
+
+1. **Release терялся в очереди транспорта**: `disconnect()` ставил `write()`
+   (очередь blimpnet) и тут же останавливал worker — строка не уходила.
+   Теперь `close()` выгружает очередь **синхронно**, а `_wait_blocks`
+   выгружает срочные данные прямо в ожидании RPC round-trip.
+2. **Латч арминга FC**: после failsafe-Kill (на старте без RC — это штатное
+   состояние FC!) `kill_latched_` снимается ТОЛЬКО положением ch5<1300
+   (`motor_output.cpp`), а одна инъекция ch5=2000 не даёт фронта — арминг
+   не срабатывал НИКОГДА. Теперь `enable` делает ПОЛНЫЙ ЦИКЛ переключателя:
+   сначала «вниз» (ch3/ch5=1000), затем поток с армингом.
+
+Дополнительно: авто-off проверяется и в API-путях (`_motor_test_expire_check`
+в status/telemetry/motor_test — раньше жил только в `_read_loop` и без
+читателя не срабатывал); при `disconnect()` состояние гейта сбрасывается
+(reconnect начинает чистым); исправлен комментарий про таймаут RC
+(**BLIMP_RC_TIMEOUT_MS = 15000 мс — до 15 с**, не «~0.5 с»).
+
+Тесты: `test_motor_gate_release_on_disconnect`,
+`test_motor_gate_release_when_reader_dead`,
+`test_motor_gate_enable_sends_disarm_first`,
+`test_blimpnet_close_flushes_pending_tx`.
+
+**Железо (замер)**: motor-test по blimpnet → ARMED, motors 1048 при газе 50%;
+`disconnect` возвращается за 21 мс, FC видит RELEASE (ch3/ch5=1000) через
+**197 мс**, motors 1048 → **0** через 253 мс.
+
+### MINOR/NIT
+
+- **MINOR-3** `_params_repair` больше не самоотменяется при `expected == 0`
+  (ждёт первого PARAM_VALUE; лимит бездействия — 10 раундов).
+- **MINOR-4** таймер авто-выключения: бэкенд отдаёт `remaining_s` (раньше UI
+  сравнивал `time.monotonic()` с эпохой — всегда «0 с»).
+- **MINOR-5** пустая ParamTable с активным списком больше не блокирует
+  периодику (`encode_due` гасит список и идёт в периодику);
+  тест `link_param_empty_table_does_not_block_telemetry`.
+- **MINOR-6** мёртвый `net_bridge_ptr` удалён из main.cpp.
+- **NIT-7** опечатка/кракозябры в комментарии link.cpp исправлены (в слове
+  оказались тайские глифы — запись искалечилась при первичном вводе).
+- **NIT-8** интерполяция в `innerHTML` заменена на `createElement/textContent`
+  (таблица параметров, счётчики транспорта).
+- **Замечание** RC_CHANNELS_OVERRIDE: не трогаемые каналы теперь шлются как
+  **65535 («ignore» по спеке MAVLink)**, а не 0 (= release); для FC поведение
+  прежнее (держит), но корректно и для чужих GCS.
+
+### Аппаратная перепроверка после fix-итерации
+
+1. **PARAM_SET NaN/±Inf → отклонён** (FC: значение не тронуто; API: 400).
+2. **Безопасность моторов**: enable (полный цикл) → ARMED → motors 1048 при
+   газе 50%; disconnect → release через 197 мс → motors 0 (остаются 0).
+3. Транспорт blimpnet и параметры после перепрошивки — работают (23/23,
+   COMMAND_ACK в журнале, телеметрия живая).
+
+Итоговые прогоны после fix-итерации: pytest **579 passed** (517 + 62),
+ctest **38/38** (0 warnings), кросс-сборка FC чистая (newlib-заглушки —
+baseline), `blimp_fc.bin` перепрошит и проверен (VERIFY OK).

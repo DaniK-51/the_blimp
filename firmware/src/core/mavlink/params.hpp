@@ -15,6 +15,7 @@
 //
 // Чистое ядро: без HAL/POSIX/stdio/динамики.
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 
@@ -92,12 +93,14 @@ public:
         return static_cast<size_t>(e - entries_);
     }
 
-    // Запись значения (PARAM_SET): зажимается в [min_v, max_v]; readonly не
-    // меняется. false — нет параметра либо readonly.
+    // Запись значения (PARAM_SET): не-конечные значения (NaN/Inf) ОТКЛОНЯЮТСЯ
+    // (сравнения с NaN ложны — зажим бы их пропустил и отравил бы контур),
+    // остальное зажимается в [min_v, max_v]; readonly не меняется. false —
+    // нет параметра / readonly / не-конечное значение.
     bool set(size_t index, float value)
     {
         const Entry *e = at(index);
-        if (e == nullptr || e->readonly) {
+        if (e == nullptr || e->readonly || !std::isfinite(value)) {
             return false;
         }
         if (value < e->min_v) {

@@ -11,7 +11,9 @@
 
 #include <blimp/mavlink.h>
 
+#include <cmath>
 #include <cstring>
+#include <limits>
 #include <vector>
 
 namespace {
@@ -159,6 +161,27 @@ TEST(param_table_readonly)
     CHECK_NEAR(v, 7.0f, 1e-6f);
 }
 
+TEST(param_table_rejects_non_finite)
+{
+    // NaN/Inf проходят ЛЮБОЙ зажим (сравнения с NaN ложны) — отклоняются.
+    ParamTable table;
+    float v = 1.5f;
+    CHECK(table.add("A", &v, 0.0f, 10.0f));
+    const float nan_v = std::numeric_limits<float>::quiet_NaN();
+    const float inf_v = std::numeric_limits<float>::infinity();
+    CHECK(!table.set(0, nan_v));
+    CHECK_NEAR(v, 1.5f, 1e-6f);
+    CHECK(!table.set(0, -inf_v));
+    CHECK_NEAR(v, 1.5f, 1e-6f);
+    CHECK(!table.set(0, inf_v));
+    CHECK_NEAR(v, 1.5f, 1e-6f);
+    CHECK(!table.set_by_name("A", nan_v));
+    CHECK_NEAR(v, 1.5f, 1e-6f);
+    // Обычные значения по-прежнему пишутся.
+    CHECK(table.set(0, 2.5f));
+    CHECK_NEAR(v, 2.5f, 1e-6f);
+}
+
 TEST(bind_params_full_surface)
 {
     Params p;
@@ -296,6 +319,50 @@ TEST(link_param_set_clamps_and_echoes)
     msgs.clear();
     collect(link, now_ms, msgs, 8);
     CHECK(param_values(msgs).empty());
+}
+
+TEST(link_param_set_rejects_nan)
+{
+    Params p;
+    ParamTable table;
+    (void)blimp::control::bind_params(table, p);
+    Link link;
+    link.set_params(&table);
+    uint32_t now_ms = 1000;
+
+    // NaN в PARAM_SET: значение не пишется (отравления контура нет),
+    // эхо PARAM_VALUE — с ТЕКУЩИМ значением.
+    const float nan_v = std::numeric_limits<float>::quiet_NaN();
+    auto frame = param_set_frame(BLIMP_SYSID, "PID_ROLL_KP", nan_v);
+    (void)link.parse(frame.data(), frame.size());
+    std::vector<mavlink_message_t> msgs;
+    collect(link, now_ms, msgs, 4);
+    auto values = param_values(msgs);
+    CHECK(values.size() == 1);
+    CHECK_NEAR(values[0].param_value, 1.5f, 1e-6f);
+    CHECK_NEAR(p.roll.kp, 1.5f, 1e-6f);
+}
+
+TEST(link_param_empty_table_does_not_block_telemetry)
+{
+    ParamTable empty;
+    Link link;
+    link.set_params(&empty);
+    uint32_t now_ms = 1000;
+    auto frame = request_list_frame(BLIMP_SYSID);
+    (void)link.parse(frame.data(), frame.size());
+    std::vector<mavlink_message_t> msgs;
+    collect(link, now_ms, msgs, 8);
+    // Пустой список не должен гасить периодику навсегда.
+    CHECK(!msgs.empty());
+    CHECK(param_values(msgs).empty());
+    bool periodic = false;
+    for (const mavlink_message_t &m : msgs) {
+        if (m.msgid == MAVLINK_MSG_ID_HEARTBEAT) {
+            periodic = true;
+        }
+    }
+    CHECK(periodic);
 }
 
 TEST(link_param_ignores_foreign_target)

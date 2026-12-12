@@ -195,7 +195,8 @@ void Link::handle_param_set(const mavlink_param_set_t &s)
     if (e == nullptr) {
         return;  // нет такого — молчим
     }
-    // readonly не меняется, но PARAM_VALUE-эхоกำหนся (текущее значение).
+    // readonly не меняется, но PARAM_VALUE-эхо гарантируется (текущее
+    // значение; не-конечное значение отклоняется ParamTable::set).
     (void)params_->set_by_name(name, s.param_value);
     param_value_index_ = static_cast<uint16_t>(params_->index_of(e));
     param_value_pending_ = true;
@@ -286,16 +287,21 @@ size_t Link::encode_due(uint32_t now_ms, const Telemetry &t, uint8_t *out, size_
         }
         return n;
     }
-    if (param_list_active_ && params_ != nullptr) {
-        const size_t n = encode_param_value(param_list_index_, out, cap);
-        if (n == 0) {
-            return 0;  // буфер мал — не помечаем отправленным
-        }
-        ++param_list_index_;
-        if (param_list_index_ >= params_->count()) {
+    if (param_list_active_) {
+        if (params_ == nullptr || params_->count() == 0) {
+            // Пустая таблица не должна блокировать периодику навсегда.
             param_list_active_ = false;
+        } else {
+            const size_t n = encode_param_value(param_list_index_, out, cap);
+            if (n == 0) {
+                return 0;  // буфер мал — не помечаем отправленным
+            }
+            ++param_list_index_;
+            if (param_list_index_ >= params_->count()) {
+                param_list_active_ = false;
+            }
+            return n;
         }
-        return n;
     }
 
     for (uint8_t kind = 0; kind < kMsgKinds; ++kind) {

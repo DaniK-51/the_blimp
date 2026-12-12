@@ -8,7 +8,7 @@ import backend as backend_mod
 import mavcodec
 import pytest
 from backend import BackendError, FcBackend
-from transports import FcTransport
+from transports import FcTransport, TransportError
 
 
 class FakeTransport(FcTransport):
@@ -21,6 +21,7 @@ class FakeTransport(FcTransport):
         self._feed = bytearray()
         self._lock = threading.Lock()
         self.opened = False
+        self.fail_read = False  # True — читатель «умирает» (обрыв транспорта)
 
     def open(self):
         self.opened = True
@@ -29,6 +30,8 @@ class FakeTransport(FcTransport):
         self.opened = False
 
     def read(self):
+        if self.fail_read:
+            raise TransportError("обрыв чтения (тест)")
         with self._lock:
             data = bytes(self._feed)
             self._feed.clear()
@@ -208,6 +211,20 @@ def test_params_set_validation():
         backend.params_set("OK", "не число")
 
 
+def test_params_set_rejects_non_finite():
+    """NaN/Inf не доходят до PARAM_SET (REV MAJOR-1: зажим их пропускает)."""
+    backend, fake = make_backend()
+    connect(backend, fake)
+    for bad in (float("nan"), float("inf"), float("-inf")):
+        fake.written.clear()
+        with pytest.raises(BackendError):
+            backend.params_set("PID_ROLL_KP", bad)
+        assert not any(f.name == "PARAM_SET" for f in fake.sent())
+    # Обычные значения проходят.
+    backend.params_set("PID_ROLL_KP", 1.0)
+    assert [f.name for f in fake.sent()] == ["PARAM_SET"]
+
+
 def test_params_requires_connection():
     backend, _fake = make_backend()
     with pytest.raises(BackendError):
@@ -324,7 +341,9 @@ def test_motor_gate_enable_throttle_release():
         for f in fake.sent()))
     frames = [f for f in fake.sent() if f.name == "RC_CHANNELS_OVERRIDE"]
     assert frames[-1].fields["chan5_raw"] == 2000  # арминг
-    assert frames[-1].fields["chan1_raw"] == 0     # ch1..4 не трогаем
+    # ch1..4 не трогаем: 65535 — «ignore» по спеке MAVLink
+    assert frames[-1].fields["chan1_raw"] == 65535
+    assert frames[-1].fields["chan3_raw"] == 1500
 
     # Выключение -> «отпуск» (ch3/ch5 = 1000).
     fake.written.clear()
@@ -353,6 +372,71 @@ def test_motor_gate_auto_off_by_timeout(monkeypatch):
     # Отпуск отправлен.
     frames = [f for f in fake.sent() if f.name == "RC_CHANNELS_OVERRIDE"]
     assert frames[-1].fields["chan3_raw"] == 1000
+    backend.disconnect()
+
+
+def test_motor_gate_release_on_disconnect():
+    """REV MAJOR-2: при disconnect() — «отпуск» ПОКА порт жив + сброс гейта."""
+    backend, fake = make_backend()
+    connect(backend, fake)
+    backend.motor_test({"enable": True, "confirm": True})
+    backend.motor_test({"throttle": 0.8})
+    wait_for(lambda: any(
+        f.name == "RC_CHANNELS_OVERRIDE" and f.fields["chan3_raw"] == 1800
+        for f in fake.sent()))
+
+    fake.written.clear()
+    backend.disconnect()
+
+    # Отпуск ушёл ДО закрытия порта: ch3/ch5 = 1000 (стоп/разарминг).
+    assert fake.opened is False
+    frames = [f for f in fake.sent() if f.name == "RC_CHANNELS_OVERRIDE"]
+    assert frames, "release-инъекция не отправлена при disconnect"
+    assert frames[-1].fields["chan3_raw"] == 1000
+    assert frames[-1].fields["chan5_raw"] == 1000
+    # Состояние гейта сброшено — reconnect начинает чистым.
+    assert backend.status()["motor_test"]["enabled"] is False
+    assert backend.status()["motor_test"]["throttle"] == 0.0
+
+
+def test_motor_gate_release_when_reader_dead(monkeypatch):
+    """REV MAJOR-2: авто-off срабатывает и БЕЗ живого read-потока."""
+    monkeypatch.setattr(backend_mod, "MOTOR_TEST_TIMEOUT_S", 0.15)
+    backend, fake = make_backend()
+    connect(backend, fake)
+    fake.fail_read = True  # читатель «умирает» (обрыв транспорта)
+    time.sleep(0.1)
+    backend.motor_test({"enable": True, "confirm": True})
+    backend.motor_test({"throttle": 0.5})
+    time.sleep(0.3)  # таймаут истёк, но авто-off в _read_loop недоступен
+
+    fake.written.clear()
+    status = backend.status()  # проверка таймаута в API-пути
+    assert status["motor_test"]["enabled"] is False
+    assert status["motor_test"]["auto_off"] is True
+    frames = [f for f in fake.sent() if f.name == "RC_CHANNELS_OVERRIDE"]
+    assert frames, "release-инъекция не отправлена при мёртвом читателе"
+    assert frames[-1].fields["chan3_raw"] == 1000
+    assert frames[-1].fields["chan5_raw"] == 1000
+    backend.disconnect()
+
+
+def test_motor_gate_enable_sends_disarm_first():
+    """Перед армингом — явный «вниз» (полный цикл переключателя): после
+    failsafe-Kill латч снимается ТОЛЬКО положением ch5 < 1300."""
+    backend, fake = make_backend()
+    connect(backend, fake)
+    fake.written.clear()
+    backend.motor_test({"enable": True, "confirm": True})
+    backend.motor_test({"throttle": 0.5})
+    wait_for(lambda: any(
+        f.name == "RC_CHANNELS_OVERRIDE" and f.fields["chan5_raw"] == 2000
+        for f in fake.sent()))
+    frames = [f for f in fake.sent() if f.name == "RC_CHANNELS_OVERRIDE"]
+    # ПЕРВЫЙ кадр — «вниз» (ch3/ch5 = 1000), дальше — поток с армингом.
+    assert frames[0].fields["chan5_raw"] == 1000
+    assert frames[0].fields["chan3_raw"] == 1000
+    assert any(f.fields["chan5_raw"] == 2000 for f in frames[1:])
     backend.disconnect()
 
 

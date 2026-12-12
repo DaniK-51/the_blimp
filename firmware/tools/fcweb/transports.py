@@ -220,6 +220,22 @@ class BlimpnetTransport(FcTransport):
         self._thread.start()
 
     def close(self) -> None:
+        # Сначала — выгрузка очереди (например, safety-release из disconnect):
+        # СИНХРОННО пишем остаток сами (не дожидаясь потока — его цикл может
+        # ждать медленный RPC round-trip), затем останавливаем поток.
+        with self._lock:
+            out = bytes(self._tx)
+            self._tx.clear()
+        for off in range(0, len(out), TX_CHUNK):
+            chunk = out[off:off + TX_CHUNK]
+            payload = b"\x01" + chunk
+            try:
+                self._write_raw(
+                    f"tx 0x{self.node_id:04X} 0x10 {payload.hex()}\n"
+                    .encode("ascii"))
+                self._tx_bytes += len(chunk)
+            except TransportError:
+                break  # порт уже мёртв — выгрузить некуда
         self._stop.set()
         thread = self._thread
         self._thread = None
@@ -318,7 +334,19 @@ class BlimpnetTransport(FcTransport):
 
     def _cycle(self) -> None:
         # 1) Исходящий MAVLink-поток -> инъекции `tx` (TELEMETRY «внутри»).
-        # Не больше MAX_TX_PER_CYCLE строк за цикл — без всплесков на консоль.
+        commands = self._flush_tx()
+
+        # 2) Опрос возвратного канала: конвейер из ASK_PIPELINE команд
+        # `ask <id> x` (шлюз выполняет их последовательно, ответы — блоками:
+        # пропускная способность ограничена RPC round-trip, а не паузами).
+        ask_line = f"ask 0x{self.node_id:04X} x\n".encode("ascii")
+        for _ in range(ASK_PIPELINE):
+            self._write_raw(ask_line)
+        commands += ASK_PIPELINE
+        self._wait_blocks(commands)
+
+    def _flush_tx(self) -> int:
+        """Выгрузить tx-очередь строками консоли; возвращает число строк."""
         with self._lock:
             take = min(len(self._tx), MAX_TX_PER_CYCLE * TX_CHUNK)
             out = bytes(self._tx[:take])
@@ -331,24 +359,21 @@ class BlimpnetTransport(FcTransport):
             self._write_raw(line.encode("ascii"))
             self._tx_bytes += len(chunk)
             commands += 1
-
-        # 2) Опрос возвратного канала: конвейер из ASK_PIPELINE команд
-        # `ask <id> x` (шлюз выполняет их последовательно, ответы — блоками:
-        # пропускная способность ограничена RPC round-trip, а не паузами).
-        ask_line = f"ask 0x{self.node_id:04X} x\n".encode("ascii")
-        for _ in range(ASK_PIPELINE):
-            self._write_raw(ask_line)
-        commands += ASK_PIPELINE
-        self._wait_blocks(commands)
+        return commands
 
     def _wait_blocks(self, commands: int) -> None:
-        """Дождаться блоков вывода для отправленных команд (flow control)."""
+        """Дождаться блоков вывода для отправленных команд (flow control).
+
+        Срочные данные в tx-очереги выгружаются ПРЯМО В ОЖИДАНИИ (иначе
+        safety-release/инъекции ждали бы конца медленного RPC round-trip).
+        """
         target = self._blocks + commands
         deadline = time.monotonic() + ASK_TIMEOUT_S
         while self._blocks < target and time.monotonic() < deadline \
                 and not self._stop.is_set():
             self._carry.extend(self._read_raw())
             self._drain_blocks()
+            target += self._flush_tx()  # срочная выгрузка + её блоки
             if self._blocks < target:
                 time.sleep(0.002)
         if self._blocks < target and not self._stop.is_set():

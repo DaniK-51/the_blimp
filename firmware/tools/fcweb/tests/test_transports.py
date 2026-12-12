@@ -227,6 +227,23 @@ def test_blimpnet_prompt_resync_with_noise():
     tr.close()
 
 
+def test_blimpnet_close_flushes_pending_tx():
+    """close() выгружает очередь ДО остановки потока: safety-release из
+    disconnect() не должен теряться (REV MAJOR-2)."""
+    emu = ConsoleEmu()
+    tr = BlimpnetTransport("/dev/ttyACM0", serial_factory=make_factory(emu),
+                           poll_period=0.01)
+    tr.open()
+    frame = mavcodec.encode("RC_CHANNELS_OVERRIDE", {
+        "target_system": 1, "target_component": 1,
+        **{f"chan{i}_raw": 65535 for i in range(1, 19)},
+        "chan3_raw": 1000, "chan5_raw": 1000})
+    tr.write(frame)
+    tr.close()  # сразу — без паузы: кадр должен уйти в консоль
+    assert any(c.startswith(b"tx ") for c in emu.commands), \
+        "очередь не выгружена при close()"
+
+
 def test_blimpnet_close_stops_worker():
     emu = ConsoleEmu()
     tr = BlimpnetTransport("/dev/ttyACM0", serial_factory=make_factory(emu),

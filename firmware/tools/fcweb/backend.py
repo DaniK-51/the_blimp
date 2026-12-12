@@ -15,6 +15,7 @@ RC_CHANNELS_OVERRIDE: ch3 — тяга, ch5 — переключатель ар�
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from collections import deque
@@ -28,8 +29,9 @@ from transports import (BlimpnetTransport, FcTransport, TransportError,
 MOTOR_TEST_TIMEOUT_S = 30.0
 
 # Период повтора RC_CHANNELS_OVERRIDE в режиме теста, с (радио может
-# перезаписывать каналы — повторяем; RC_TIMEOUT FC ~0.5 с, 8 Гц достаточно и
-# не перегружает консоль шлюза в blimpnet-транспорте).
+# перезаписывать каналы — повторяем 8 Гц). ВАЖНО: это НЕ таймаут безопасности —
+# потеря RC убивает контур у FC только по BLIMP_RC_TIMEOUT_MS = 15000 мс (15 с!),
+# поэтому «отпуск» (ch3/ch5 = 1000) обязателен при disconnect()/смерти читателя.
 RC_OVERRIDE_PERIOD_S = 0.125
 
 # Диапазон микросекунд RC (приём FC: [988..2012], 0/65534/65535 — ignore).
@@ -39,6 +41,11 @@ RC_US_MAX = 2012
 # Каналы впрыска теста: ch3 — тяга (kRcForward), ch5 — арминг (BLIMP_RC_ARM_CH).
 TEST_THROTTLE_CH = 3
 TEST_ARM_CH = 5
+
+# RC_CHANNELS_OVERRIDE: 65535 — «ignore» по спеке MAVLink (не трогать канал);
+# 0 по спеке — release (наш FC держит прежнее и для 0, и для 65535, но
+# 65535 однозначнее для чужих GCS).
+RC_IGNORE = 65535
 
 # Глубина журнала событий.
 LOG_LIMIT = 200
@@ -107,6 +114,7 @@ class FcBackend:
 
     def status(self) -> dict:
         """Состояние соединения и транспорта."""
+        self._motor_test_expire_check()
         with self._lock:
             transport = self._transport
             kind = self._transport_kind
@@ -126,6 +134,7 @@ class FcBackend:
 
     def telemetry(self) -> dict:
         """Снапшот живых данных (все вкладки одним ответом)."""
+        self._motor_test_expire_check()
         with self._lock:
             snapshot = dict(self._model)
             snapshot["attitude"] = dict(self._model["attitude"])
@@ -179,6 +188,11 @@ class FcBackend:
             value = float(value)
         except (TypeError, ValueError) as e:
             raise BackendError(f"значение не число: {value!r}") from e
+        if not math.isfinite(value):
+            # NaN/Inf проходят любой зажим min/max — отклоняются и здесь,
+            # и в FC (ParamTable::set).
+            raise BackendError(
+                f"значение не конечно ({value!r}): NaN/Inf отклоняются")
         frame = encode("PARAM_SET", {
             "target_system": self._sysid(), "target_component": 0,
             "param_id": name, "param_value": value, "param_type": 9,
@@ -240,6 +254,7 @@ class FcBackend:
 
     def motor_test(self, body: dict) -> dict:
         """Управление safety-gate: {enable: bool, confirm: bool, throttle: 0..1}."""
+        self._motor_test_expire_check()
         with self._lock:
             state = self._motor_test_state_locked()
         if "enable" in body:
@@ -247,6 +262,15 @@ class FcBackend:
                 if not body.get("confirm"):
                     raise BackendError("нужно явное подтверждение "
                                        "(confirm: true)")
+                # Полный цикл переключателя: СНАЧАЛА «вниз» (ch5=1000) —
+                # снятие латча Kill/switch_high_ в FC (update_arming требует
+                # фронт подъёма после «вниз»; после failsafe-Kill без него
+                # арминг не срабатывает НИКОГДА), ПОТОМ поток с ch5=2000.
+                try:
+                    self._send_rc_override(
+                        {TEST_THROTTLE_CH: 1000, TEST_ARM_CH: 1000})
+                except BackendError:
+                    raise
                 with self._lock:
                     self._motor_test["enabled"] = True
                     self._motor_test["auto_off"] = False
@@ -285,8 +309,24 @@ class FcBackend:
         self._log_app("motor-test: выключен"
                       + (" (авто по таймауту)" if auto else ""))
 
+    def _motor_test_expire_check(self) -> None:
+        """Авто-выключение по таймауту НЕЗАВИСИМО от read-потока.
+
+        Без этого обрыв читателя оставлял бы гейт включённым навсегда
+        (авто-off жил только в _read_loop), а последняя инъекция арминг+тяга
+        держится в FC до BLIMP_RC_TIMEOUT_MS=15000 мс.
+        """
+        with self._lock:
+            expired = (self._motor_test["enabled"] and
+                       self._clock() >= self._motor_test["deadline"])
+        if expired:
+            self._motor_test_off(auto=True)
+
     def _motor_test_state_locked(self) -> dict:
-        return dict(self._motor_test)
+        state = dict(self._motor_test)
+        state["remaining_s"] = (max(0.0, self._motor_test["deadline"] -
+                                   self._clock()) if state["enabled"] else 0.0)
+        return state
 
     # ------------------------------------------------------------- соединение
 
@@ -319,6 +359,20 @@ class FcBackend:
 
     def disconnect(self) -> dict:
         """Отключиться (идемпотентно)."""
+        # Safety-gate: «отпуск» РАНЬШЕ закрытия порта (пока он жив) + сброс
+        # состояния. Без этого последняя инъекция арминг+тяга держится в FC
+        # до BLIMP_RC_TIMEOUT_MS=15000 мс — до 15 с моторы под тягой после
+        # обрыва связи (REV: MAJOR-2).
+        with self._lock:
+            test_on = self._motor_test["enabled"]
+        if test_on:
+            self._motor_test_off(auto=False)
+        else:
+            try:
+                self._send_rc_override(
+                    {TEST_THROTTLE_CH: 1000, TEST_ARM_CH: 1000})
+            except BackendError:
+                pass
         self._stop.set()
         reader = self._reader
         self._reader = None
@@ -362,8 +416,8 @@ class FcBackend:
     def _send_rc_override(self, channels: dict[int, int]) -> None:
         fields = {"target_system": self._sysid(), "target_component": 1}
         for i in range(1, 19):
-            value = int(channels.get(i, 0))
-            if value != 0:
+            value = int(channels.get(i, RC_IGNORE))
+            if value != RC_IGNORE:
                 value = max(RC_US_MIN, min(RC_US_MAX, value))
             fields[f"chan{i}_raw"] = value
         self._send(encode("RC_CHANNELS_OVERRIDE", fields))
@@ -410,13 +464,11 @@ class FcBackend:
 
             # Повтор RC-инъекций в режиме теста + авто-выключение.
             now = self._clock()
+            self._motor_test_expire_check()
             with self._lock:
                 test_on = self._motor_test["enabled"]
                 throttle = self._motor_test["throttle"]
-                expired = test_on and now >= self._motor_test["deadline"]
-            if expired:
-                self._motor_test_off(auto=True)
-            elif test_on and now - last_override >= RC_OVERRIDE_PERIOD_S:
+            if test_on and now - last_override >= RC_OVERRIDE_PERIOD_S:
                 last_override = now
                 us = int(1000 + 1000 * throttle)
                 try:
@@ -437,7 +489,7 @@ class FcBackend:
             refresh["last"] = now
             expected = self._params_expected
             missing = [i for i in range(expected) if i not in self._params]
-            if not missing:
+            if expected > 0 and not missing:
                 refresh["active"] = False
                 return
             if refresh["attempts"] > 10:

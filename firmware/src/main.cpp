@@ -96,7 +96,6 @@ blimp::mavlink::Event net_events = blimp::mavlink::Event::None;
 
 // Объекты net-стека (функциональные статики в main(); указатели — для
 // колбэка доставки ниже).
-blimp::net::MavlinkBridge *net_bridge_ptr = nullptr;
 blimp::mavlink::MavlinkTunnel *net_tunnel_ptr = nullptr;
 
 // Доставка из net-стека: RPC_REQUEST (0x06) — возвратный канал
@@ -187,7 +186,6 @@ int main()
     static blimp::net::NodeApp net_app(net_router, make_net_app_cfg());
     static blimp::net::MavlinkBridge net_bridge(net_router, net_app);
     static blimp::mavlink::MavlinkTunnel net_tunnel(net_router);
-    net_bridge_ptr = &net_bridge;
     net_tunnel_ptr = &net_tunnel;
     net_router.set_deliver(&on_net_deliver, &net_bridge);
     net_bridge.set_mavlink_sink(&on_net_mavlink, nullptr);

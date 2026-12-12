@@ -445,7 +445,7 @@ function render() {
   $("gatePanel").classList.toggle("on", !!gate.enabled);
   $("gateBadge").hidden = !gate.enabled;
   $("gateTimer").textContent = gate.enabled
-    ? Math.max(0, (gate.deadline - Date.now() / 1000)).toFixed(0) + " с" : "—";
+    ? Math.max(0, gate.remaining_s || 0).toFixed(0) + " с" : "—";
   $("throttle").disabled = !gate.enabled;
   $("btnGateDisable").disabled = !gate.enabled;
   $("btnGateEnable").disabled = !!gate.enabled;
@@ -468,10 +468,24 @@ function renderLink() {
   $("linkFrames").textContent = st.frames_total;
   $("linkParams").textContent = st.params_count + " / " + st.params_expected;
   const ts = st.transport_stats || {};
-  const rows = Object.entries(ts)
-    .filter(([k]) => k !== "gw_by_type")
-    .map(([k, v]) => `<div class="kv"><span>${k}</span><b>${v}</b></div>`);
-  $("transportStats").innerHTML = rows.join("") || "<span class='hint'>нет данных</span>";
+  const statsBox = $("transportStats");
+  const rows = Object.entries(ts).filter(([k]) => k !== "gw_by_type");
+  statsBox.replaceChildren(...rows.map(([k, v]) => {
+    const div = document.createElement("div");
+    div.className = "kv";
+    const span = document.createElement("span");
+    span.textContent = k;  // textContent — без интерполяции в HTML
+    const b = document.createElement("b");
+    b.textContent = String(v);
+    div.append(span, b);
+    return div;
+  }));
+  if (!rows.length) {
+    const hint = document.createElement("span");
+    hint.className = "hint";
+    hint.textContent = "нет данных";
+    statsBox.appendChild(hint);
+  }
   $("gwMsgs").textContent = ts.gw_msgs !== undefined ? ts.gw_msgs : "—";
   $("gwAsks").textContent = ts.asks_ok !== undefined
     ? ts.asks_ok + " / " + ts.asks_failed : "—";
@@ -579,16 +593,28 @@ async function refreshParams() {
 
 function renderParams() {
   const tbody = $("paramsTable").querySelector("tbody");
-  tbody.innerHTML = state.params.map((p) => {
+  tbody.replaceChildren(...state.params.map((p) => {
+    const tr = document.createElement("tr");
+    const name = document.createElement("td");
+    name.textContent = p.name;  // textContent — без интерполяции в HTML
+    const value = document.createElement("td");
+    value.textContent = (+p.value).toFixed(4);
+    const editTd = document.createElement("td");
+    const input = document.createElement("input");
+    input.type = "number";
+    input.step = "any";
+    input.dataset.name = p.name;
     const edit = state.paramsEdit[p.name];
-    return `<tr>
-      <td>${p.name}</td>
-      <td>${(+p.value).toFixed(4)}</td>
-      <td><input type="number" step="any" data-name="${p.name}"
-           value="${edit !== undefined ? edit : (+p.value).toFixed(4)}"></td>
-      <td><button data-write="${p.name}">Записать</button></td>
-    </tr>`;
-  }).join("");
+    input.value = edit !== undefined ? edit : (+p.value).toFixed(4);
+    editTd.appendChild(input);
+    const btnTd = document.createElement("td");
+    const btn = document.createElement("button");
+    btn.dataset.write = p.name;
+    btn.textContent = "Записать";
+    btnTd.appendChild(btn);
+    tr.append(name, value, editTd, btnTd);
+    return tr;
+  }));
   const complete = state.params.length > 0 &&
     state.params.every((p) => p.complete);
   $("paramsBadge").textContent = state.params.length + " параметров" +
