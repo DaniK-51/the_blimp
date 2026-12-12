@@ -111,6 +111,11 @@ class FcBackend:
         # ПОСЛЕ «отпуска» и FC держал тягу до BLIMP_RC_TIMEOUT_MS = 15 с).
         self._rc_released = True    # гейт закрыт до motor_test(enable)
         self._rc_session_used = False  # тест моторов включался в этой сессии
+        # Жизненный цикл соединения (REV-fix2 MAJOR-1): open -> closing ->
+        # closed. enable/инъекции в closing/closed невозможны В ПРИНЦИПЕ —
+        # проверка в той же критической секции, где открывается гейт;
+        # disconnect атомарно переводит в closing и пишет «отпуск» последним.
+        self._conn_state = "closed"
         self._frames_total = 0
         self._last_frame_t = 0.0
         self._transport_kind = None
@@ -128,6 +133,7 @@ class FcBackend:
             pps = self._pps_locked()
             return {
                 "connected": transport is not None,
+                "conn_state": self._conn_state,
                 "transport": kind if transport else None,
                 "port": stats.get("port"),
                 "packets_per_s": round(pps, 1),
@@ -271,9 +277,14 @@ class FcBackend:
                 # Полный цикл переключателя: СНАЧАЛА «вниз» (ch5=1000) —
                 # снятие латча Kill/switch_high_ в FC (update_arming требует
                 # фронт подъёма после «вниз»), ПОТОМ поток с ch5=2000.
-                # Всё под одним локом: «вниз» гарантированно ПЕРВЫМ кадром,
-                # гейт открыт только после этого.
+                # СТРУКТУРНО (REV-fix2 MAJOR-1): гейт открывается ТОЛЬКО на
+                # полностью открытом соединении — в той же критической
+                # секции, что и «вниз»; в closing/closed — отказ, иначе
+                # enable в окне teardown уводил АРМИНГ ПОСЛЕ release.
                 with self._lock:
+                    if self._conn_state != "open" or self._transport is None:
+                        raise BackendError(
+                            "нет соединения (идёт отключение?)")
                     self._rc_released = False
                     self._rc_session_used = True
                     self._motor_test["enabled"] = True
@@ -296,6 +307,8 @@ class FcBackend:
             if not 0.0 <= throttle <= 1.0:
                 raise BackendError("throttle: 0..1")
             with self._lock:
+                if self._conn_state != "open":
+                    raise BackendError("нет соединения (идёт отключение?)")
                 if not self._motor_test["enabled"]:
                     raise BackendError("тест моторов выключен (enable: true)")
                 self._motor_test["throttle"] = throttle
@@ -304,17 +317,29 @@ class FcBackend:
 
     def _motor_test_off(self, auto: bool) -> None:
         with self._lock:
-            self._motor_test["enabled"] = False
-            self._motor_test["throttle"] = 0.0
-            self._motor_test["auto_off"] = auto
-            # «Отпуск» — ПОСЛЕДНИЙ RC-кадр сессии: гейт закрывается в той же
-            # критической секции (REV-fix1 MAJOR-1).
-            try:
-                self._send_rc_override(
-                    {TEST_THROTTLE_CH: 1000, TEST_ARM_CH: 1000}, release=True)
-            except BackendError:
-                self._log_app("motor-test: release не ушёл (порт закрыт?) — "
-                              "стоп по RC-таймауту FC", "WARNING")
+            self._motor_test_off_locked(auto)
+
+    def _motor_test_off_locked(self, auto: bool) -> None:
+        """Выключить тест (вызывается под self._lock).
+
+        Release шлётся ТОЛЬКО при реальном переходе enabled -> off
+        (REV-fix2 MINOR-2: off без использования / двойной off не шлют
+        кадров — иначе кратковременный срез тяги пилоту от радио).
+        """
+        was_enabled = self._motor_test["enabled"]
+        self._motor_test["enabled"] = False
+        self._motor_test["throttle"] = 0.0
+        self._motor_test["auto_off"] = auto
+        if not was_enabled:
+            return
+        # «Отпуск» — ПОСЛЕДНИЙ RC-кадр подключённой сессии: гейт
+        # закрывается в той же критической секции (REV-fix1 MAJOR-1).
+        try:
+            self._send_rc_override(
+                {TEST_THROTTLE_CH: 1000, TEST_ARM_CH: 1000}, release=True)
+        except BackendError:
+            self._log_app("motor-test: release не ушёл (порт закрыт?) — "
+                          "стоп по RC-таймауту FC", "WARNING")
         self._log_app("motor-test: выключен"
                       + (" (авто по таймауту)" if auto else ""))
 
@@ -357,10 +382,15 @@ class FcBackend:
             self._transport_kind = kind
             self._transport_port = port_path
             self._parser = MavlinkParser()
-            # Новая сессия: гейт RC-инъекций закрыт до motor_test(enable)
-            # (REV-fix1 MINOR-4: release сессии не должен задевать чужой тягой).
+            # Новая сессия — чистое состояние (REV-fix2: «зависший» тест и
+            # гейт не переезжают между сессиями).
+            self._conn_state = "open"
             self._rc_session_used = False
             self._rc_released = True
+            self._motor_test = {
+                "enabled": False, "deadline": 0.0,
+                "throttle": 0.0, "auto_off": False,
+            }
         self._stop.clear()
         self._reader = threading.Thread(target=self._read_loop,
                                         daemon=True, name="fcweb-reader")
@@ -372,16 +402,23 @@ class FcBackend:
 
     def disconnect(self) -> dict:
         """Отключиться (идемпотентно)."""
-        # Safety-gate: «отпуск» РАНЬШЕ закрытия порта (пока он жив) + сброс
-        # состояния. Без этого последняя инъекция арминг+тяга держится в FC
-        # до BLIMP_RC_TIMEOUT_MS=15000 мс (REV: MAJOR-2). Release шлётся
-        # ТОЛЬКО если тест моторов реально использовался в этой сессии —
-        # иначе кадр ch3/ch5=1000 кратковременно срезал бы тягу пилоту
-        # от радио (REV-fix1 MINOR-4).
+        # Структурная гарантия (REV-fix2 MAJOR-1): переход в "closing" и
+        # «отпуск» — в ОДНОЙ критической секции. enable/инъекции в
+        # closing/closed невозможны В ПРИНЦИПЕ (проверка в той же секции,
+        # где открывается гейт) — «отпуск» гарантированно ПОСЛЕДНИЙ RC-кадр
+        # сессии, даже при конкурентном enable в окне teardown. Состояние
+        # теста чистится здесь (не переезжает в следующую сессию).
         with self._lock:
-            used = self._rc_session_used
-        if used:
-            self._motor_test_off(auto=False)
+            if self._conn_state == "open":
+                self._conn_state = "closing"
+                # release — только при реальном enabled (MINOR-2); повторный
+                # release невозможен (гейт/переход под тем же локом).
+                self._motor_test_off_locked(auto=False)
+                self._motor_test = {
+                    "enabled": False, "deadline": 0.0,
+                    "throttle": 0.0, "auto_off": False,
+                }
+                self._rc_session_used = False
         self._stop.set()
         reader = self._reader
         self._reader = None
@@ -390,6 +427,7 @@ class FcBackend:
         with self._lock:
             transport = self._transport
             self._transport = None
+            self._conn_state = "closed"
         if transport is not None:
             try:
                 transport.close()

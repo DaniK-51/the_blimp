@@ -22,6 +22,8 @@ class FakeTransport(FcTransport):
         self._lock = threading.Lock()
         self.opened = False
         self.fail_read = False  # True — читатель «умирает» (обрыв транспорта)
+        self.read_block = None  # Event — держим читателя (окно teardown)
+        self.read_waiting = False  # читатель реально сидит в read_block.wait
 
     def open(self):
         self.opened = True
@@ -32,6 +34,12 @@ class FakeTransport(FcTransport):
     def read(self):
         if self.fail_read:
             raise TransportError("обрыв чтения (тест)")
+        if self.read_block is not None:
+            self.read_waiting = True
+            try:
+                self.read_block.wait(3.0)
+            finally:
+                self.read_waiting = False
         with self._lock:
             data = bytes(self._feed)
             self._feed.clear()
@@ -486,6 +494,104 @@ def test_motor_gate_release_is_last_rc_frame_race(monkeypatch):
     stale = [f for f in frames[last + 1:] if f.fields["chan5_raw"] == 2000]
     assert not stale, \
         "RC-инъекция АРМИНГ ушла ПОСЛЕ release (гонка воспроизведена)"
+
+
+def assert_release_is_last(frames) -> None:
+    """Инвариант: после ПОСЛЕДНЕГО кадра-«отпуска» нет кадра АРМИНГ."""
+    rel = [i for i, f in enumerate(frames) if f.fields["chan5_raw"] == 1000]
+    assert rel, "кадр release не найден"
+    stale = [f for f in frames[rel[-1] + 1:] if f.fields["chan5_raw"] == 2000]
+    assert not stale, "RC-инъекция АРМИНГ ушла ПОСЛЕ release"
+
+
+def test_motor_gate_enable_during_teardown_rejected():
+    """REV-fix2 MAJOR-1 (детерминированно): motor_test(enable) в окне
+    teardown disconnect() ОТКЛОНЯЕТСЯ структурно (conn_state=closing) —
+    иначе гейт переоткрывался и АРМИНГ+ТЯГА шли ПОСЛЕ «отпуска»,
+    а release нового «сеанса» терялся (FC держал тягу до 15 с)."""
+    backend, fake = make_backend()
+    connect(backend, fake)
+    backend.motor_test({"enable": True, "confirm": True})
+    backend.motor_test({"throttle": 0.5})
+    wait_for(lambda: any(
+        f.name == "RC_CHANNELS_OVERRIDE" and f.fields["chan5_raw"] == 2000
+        for f in fake.sent()), message="поток инъекций не пошёл")
+
+    # Держим читателя: disconnect застревает в reader.join — окно teardown
+    # (после release, до transport=None) шириной ~2 с. Ждём, пока читатель
+    # РЕАЛЬНО сядет в read(), иначе он может выйти по _stop без блокировки.
+    fake.read_block = threading.Event()
+    wait_for(lambda: fake.read_waiting, message="читатель не сел в read()")
+    disc = threading.Thread(target=backend.disconnect)
+    disc.start()
+    wait_for(lambda: backend.status()["conn_state"] == "closing",
+             message="disconnect не вошёл в closing")
+    wait_for(lambda: any(
+        f.name == "RC_CHANNELS_OVERRIDE" and f.fields["chan5_raw"] == 1000
+        for f in fake.sent()), message="release не ушёл в closing")
+
+    # Попытки в окне teardown — структурный отказ.
+    with pytest.raises(BackendError):
+        backend.motor_test({"enable": True, "confirm": True})
+    with pytest.raises(BackendError):
+        backend.motor_test({"throttle": 0.9})
+
+    fake.read_block.set()
+    disc.join(timeout=5)
+    assert not disc.is_alive()
+
+    frames = [f for f in fake.sent() if f.name == "RC_CHANNELS_OVERRIDE"]
+    assert_release_is_last(frames)
+    # Состояние чистое — «зависший» тест не переезжает в следующую сессию.
+    state = backend.status()["motor_test"]
+    assert state["enabled"] is False
+    assert state["throttle"] == 0.0
+
+
+def test_motor_gate_enable_during_idle_teardown_rejected():
+    """REV-fix2 MAJOR-1, худший случай: enable при idle-сессии (used==False)
+    в окне teardown — отказ, НИ ОДНОГО RC-кадра (прежде release не шёл
+    вообще, а арминг-кадры нового «сеанса» уходили в транспорт)."""
+    backend, fake = make_backend()
+    connect(backend, fake)
+    fake.written.clear()
+
+    fake.read_block = threading.Event()
+    wait_for(lambda: fake.read_waiting, message="читатель не сел в read()")
+    disc = threading.Thread(target=backend.disconnect)
+    disc.start()
+    wait_for(lambda: backend.status()["conn_state"] == "closing",
+             message="disconnect не вошёл в closing")
+
+    with pytest.raises(BackendError):
+        backend.motor_test({"enable": True, "confirm": True})
+
+    fake.read_block.set()
+    disc.join(timeout=5)
+    time.sleep(0.2)  # дать читателю дорваться до конца
+    frames = [f for f in fake.sent() if f.name == "RC_CHANNELS_OVERRIDE"]
+    assert not frames, f"RC-кадры ушли при idle-teardown: {len(frames)}"
+
+
+def test_motor_off_without_use_and_double_off():
+    """REV-fix2 MINOR-2 (остаток): release только при реальном переходе
+    enabled->off — off без использования и двойной off кадров не шлют."""
+    backend, fake = make_backend()
+    connect(backend, fake)
+    fake.written.clear()
+    backend.motor_test({"enable": False})  # off без использования
+    assert not [f for f in fake.sent() if f.name == "RC_CHANNELS_OVERRIDE"]
+
+    backend.motor_test({"enable": True, "confirm": True})
+    backend.motor_test({"enable": False})   # «вниз» + release
+    frames = [f for f in fake.sent() if f.name == "RC_CHANNELS_OVERRIDE"]
+    assert len([f for f in frames if f.fields["chan5_raw"] == 1000]) == 2
+    n = len(frames)
+    backend.motor_test({"enable": False})   # повторный off — молча
+    time.sleep(0.2)
+    assert len([f for f in fake.sent()
+                if f.name == "RC_CHANNELS_OVERRIDE"]) == n
+    backend.disconnect()
 
 
 def test_disconnect_no_release_when_gate_unused():
