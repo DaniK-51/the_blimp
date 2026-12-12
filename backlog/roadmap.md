@@ -68,6 +68,7 @@ UWB-инфраструктура (якоря + приёмник на земле)
 - bench-harness: `bench.py`, `radio.py` (CLI пульта), `elrs_mod.py` (ELRS-модуль),
   `flash.sh`, `attach_usb.sh`.
 - `fleet`: doctor/discover/flash/provision/monitor/link-test + 🔄 web-интерфейс + 🔄 OTA.
+- **`fcweb`** ✅ 2026-12-12: web-конфигуратор FC «как Betaflight» (7 вкладок: setup/receiver/sensors/motors/params/CLI, транспорты USB и blimpnet, параметры по ADR-0005, safety-gate моторов); проверен на железе по обоим транспортам.
 - 6 исследовательских отчётов + отчёты EdgeTX/инструментов в backlog/.
 
 ---
