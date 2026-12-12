@@ -440,6 +440,100 @@ def test_motor_gate_enable_sends_disarm_first():
     backend.disconnect()
 
 
+def test_motor_gate_release_is_last_rc_frame_race(monkeypatch):
+    """REV-fix1 MAJOR-1 (детерминированная гонка): протухшая инъекция
+    АРМИНГ+ТЯГА не может уйти в транспорт ПОСЛЕ release.
+
+    Оркестрация препции ровно в окне «кадр собран, не записан»: пока
+    читатель замер в encode, disconnect отправляет «отпуск». С фиксом
+    (гейт + атомарная запись под локом) release всегда последний кадр.
+    """
+    backend, fake = make_backend()
+    connect(backend, fake)
+    backend.motor_test({"enable": True, "confirm": True})
+    backend.motor_test({"throttle": 0.8})
+    wait_for(lambda: any(
+        f.name == "RC_CHANNELS_OVERRIDE" and f.fields["chan5_raw"] == 2000
+        for f in fake.sent()), message="поток инъекций не пошёл")
+
+    in_window = threading.Event()
+    proceed = threading.Event()
+    orig_encode = backend_mod.encode
+
+    def blocking_encode(name, fields, seq=0, sysid=255, compid=1):
+        if (name == "RC_CHANNELS_OVERRIDE"
+                and fields.get("chan5_raw") == 2000
+                and not in_window.is_set()):
+            in_window.set()
+            proceed.wait(3.0)  # ОКНО гонки: кадр собран, запись не прошла
+        return orig_encode(name, fields, seq=seq, sysid=sysid, compid=compid)
+
+    monkeypatch.setattr(backend_mod, "encode", blocking_encode)
+    wait_for(lambda: in_window.is_set(), message="окно гонки не достигнуто")
+
+    disc = threading.Thread(target=backend.disconnect)
+    disc.start()
+    time.sleep(0.3)   # disconnect продвинулся (или заблокирован локом — ок)
+    proceed.set()
+    disc.join(timeout=5)
+    assert not disc.is_alive()
+
+    frames = [f for f in fake.sent() if f.name == "RC_CHANNELS_OVERRIDE"]
+    release_idx = [i for i, f in enumerate(frames)
+                   if f.fields["chan5_raw"] == 1000]
+    assert release_idx, "release не отправлен"
+    last = release_idx[-1]
+    stale = [f for f in frames[last + 1:] if f.fields["chan5_raw"] == 2000]
+    assert not stale, \
+        "RC-инъекция АРМИНГ ушла ПОСЛЕ release (гонка воспроизведена)"
+
+
+def test_disconnect_no_release_when_gate_unused():
+    """REV-fix1 MINOR-4: без использования теста release не шлётся —
+    кадр ch3/ch5=1000 срезал бы тягу пилоту от радио на время радиокадра."""
+    backend, fake = make_backend()
+    connect(backend, fake)
+    fake.written.clear()
+    backend.disconnect()
+    frames = [f for f in fake.sent() if f.name == "RC_CHANNELS_OVERRIDE"]
+    assert not frames, "release отправлен при неиспользованном гейте"
+
+
+def test_motor_gate_remaining_s_counts_down(monkeypatch):
+    """REV-fix1 MINOR-3: remaining_s из бэкенда уменьшается и обнуляется."""
+    monkeypatch.setattr(backend_mod, "MOTOR_TEST_TIMEOUT_S", 5.0)
+    backend, fake = make_backend()
+    connect(backend, fake)
+    state = backend.motor_test({"enable": True, "confirm": True})
+    assert 0.0 < state["remaining_s"] <= 5.0
+    time.sleep(0.3)
+    later = backend.status()["motor_test"]
+    assert later["remaining_s"] < state["remaining_s"]
+    off = backend.motor_test({"enable": False})
+    assert off["enabled"] is False
+    assert off["remaining_s"] == 0.0
+    backend.disconnect()
+
+
+def test_params_repair_waits_for_first_value():
+    """REV-fix1 MINOR-3: ремонт не самоотменяется при expected == 0 —
+    дожидается первого PARAM_VALUE и дозапрашивает дыры."""
+    backend, fake = make_backend()
+    connect(backend, fake)
+    fake.written.clear()
+    backend.params_read()
+    # 0.6 с без единого PARAM_VALUE (медленный туннель) — ремонт жив
+    time.sleep(0.6)
+    fake.feed(mavcodec.encode("PARAM_VALUE", dict(
+        param_id="A", param_value=1.0, param_type=9, param_count=3,
+        param_index=0)))
+    wait_for(lambda: any(
+        f.name == "PARAM_REQUEST_READ" and f.fields["param_index"] in (1, 2)
+        for f in fake.sent()), timeout=3.0,
+        message="ремонт не дозапросил дыры после первого PARAM_VALUE")
+    backend.disconnect()
+
+
 def test_motor_gate_throttle_validation():
     backend, fake = make_backend()
     connect(backend, fake)

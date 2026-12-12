@@ -188,6 +188,7 @@ class BlimpnetTransport(FcTransport):
         self._rx = bytearray()
         self._tx = bytearray()
         self._lock = threading.Lock()
+        self._io_lock = threading.Lock()  # сериализация записи в порт
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -286,10 +287,14 @@ class BlimpnetTransport(FcTransport):
     # -- консоль шлюза
 
     def _write_raw(self, data: bytes) -> None:
-        ser = self._ser
-        if ser is None:
-            raise TransportError("порт закрыт")
-        ser.write(data)
+        # Запись сериализована: close() может писать из чужого потока
+        # (синхронная выгрузка release) — строки консоли не должны
+        # перемешиваться (REV-fix1 NIT-6).
+        with self._io_lock:
+            ser = self._ser
+            if ser is None:
+                raise TransportError("порт закрыт")
+            ser.write(data)
 
     def _read_raw(self) -> bytes:
         ser = self._ser

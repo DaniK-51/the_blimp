@@ -105,6 +105,12 @@ class FcBackend:
             "throttle": 0.0,
             "auto_off": False,
         }
+        # Гейт RC-инъекций (REV-fix1 MAJOR-1): после release ни один RC-кадр
+        # не может уйти в транспорт (инвариант проверяется ПОД локом в точке
+        # записи — иначе гонка со снапшотом read-потока клала АРМИНГ+ТЯГУ
+        # ПОСЛЕ «отпуска» и FC держал тягу до BLIMP_RC_TIMEOUT_MS = 15 с).
+        self._rc_released = True    # гейт закрыт до motor_test(enable)
+        self._rc_session_used = False  # тест моторов включался в этой сессии
         self._frames_total = 0
         self._last_frame_t = 0.0
         self._transport_kind = None
@@ -264,18 +270,18 @@ class FcBackend:
                                        "(confirm: true)")
                 # Полный цикл переключателя: СНАЧАЛА «вниз» (ch5=1000) —
                 # снятие латча Kill/switch_high_ в FC (update_arming требует
-                # фронт подъёма после «вниз»; после failsafe-Kill без него
-                # арминг не срабатывает НИКОГДА), ПОТОМ поток с ch5=2000.
-                try:
-                    self._send_rc_override(
-                        {TEST_THROTTLE_CH: 1000, TEST_ARM_CH: 1000})
-                except BackendError:
-                    raise
+                # фронт подъёма после «вниз»), ПОТОМ поток с ch5=2000.
+                # Всё под одним локом: «вниз» гарантированно ПЕРВЫМ кадром,
+                # гейт открыт только после этого.
                 with self._lock:
+                    self._rc_released = False
+                    self._rc_session_used = True
                     self._motor_test["enabled"] = True
                     self._motor_test["auto_off"] = False
                     self._motor_test["deadline"] = (
                         self._clock() + MOTOR_TEST_TIMEOUT_S)
+                    self._send_rc_override(
+                        {TEST_THROTTLE_CH: 1000, TEST_ARM_CH: 1000})
                 self._log_app("motor-test: ВКЛЮЧЁН (авто-выключение "
                               f"{MOTOR_TEST_TIMEOUT_S:.0f} с)")
             else:
@@ -301,11 +307,14 @@ class FcBackend:
             self._motor_test["enabled"] = False
             self._motor_test["throttle"] = 0.0
             self._motor_test["auto_off"] = auto
-        # «Отпуск»: тяга и арминг в низ (переключатель — по латчу моторов).
-        try:
-            self._send_rc_override({TEST_THROTTLE_CH: 1000, TEST_ARM_CH: 1000})
-        except BackendError:
-            pass  # уже отключены — отпускать некому
+            # «Отпуск» — ПОСЛЕДНИЙ RC-кадр сессии: гейт закрывается в той же
+            # критической секции (REV-fix1 MAJOR-1).
+            try:
+                self._send_rc_override(
+                    {TEST_THROTTLE_CH: 1000, TEST_ARM_CH: 1000}, release=True)
+            except BackendError:
+                self._log_app("motor-test: release не ушёл (порт закрыт?) — "
+                              "стоп по RC-таймауту FC", "WARNING")
         self._log_app("motor-test: выключен"
                       + (" (авто по таймауту)" if auto else ""))
 
@@ -348,6 +357,10 @@ class FcBackend:
             self._transport_kind = kind
             self._transport_port = port_path
             self._parser = MavlinkParser()
+            # Новая сессия: гейт RC-инъекций закрыт до motor_test(enable)
+            # (REV-fix1 MINOR-4: release сессии не должен задевать чужой тягой).
+            self._rc_session_used = False
+            self._rc_released = True
         self._stop.clear()
         self._reader = threading.Thread(target=self._read_loop,
                                         daemon=True, name="fcweb-reader")
@@ -361,18 +374,14 @@ class FcBackend:
         """Отключиться (идемпотентно)."""
         # Safety-gate: «отпуск» РАНЬШЕ закрытия порта (пока он жив) + сброс
         # состояния. Без этого последняя инъекция арминг+тяга держится в FC
-        # до BLIMP_RC_TIMEOUT_MS=15000 мс — до 15 с моторы под тягой после
-        # обрыва связи (REV: MAJOR-2).
+        # до BLIMP_RC_TIMEOUT_MS=15000 мс (REV: MAJOR-2). Release шлётся
+        # ТОЛЬКО если тест моторов реально использовался в этой сессии —
+        # иначе кадр ch3/ch5=1000 кратковременно срезал бы тягу пилоту
+        # от радио (REV-fix1 MINOR-4).
         with self._lock:
-            test_on = self._motor_test["enabled"]
-        if test_on:
+            used = self._rc_session_used
+        if used:
             self._motor_test_off(auto=False)
-        else:
-            try:
-                self._send_rc_override(
-                    {TEST_THROTTLE_CH: 1000, TEST_ARM_CH: 1000})
-            except BackendError:
-                pass
         self._stop.set()
         reader = self._reader
         self._reader = None
@@ -413,14 +422,29 @@ class FcBackend:
         })
         self._send(frame)
 
-    def _send_rc_override(self, channels: dict[int, int]) -> None:
-        fields = {"target_system": self._sysid(), "target_component": 1}
-        for i in range(1, 19):
-            value = int(channels.get(i, RC_IGNORE))
-            if value != RC_IGNORE:
-                value = max(RC_US_MIN, min(RC_US_MAX, value))
-            fields[f"chan{i}_raw"] = value
-        self._send(encode("RC_CHANNELS_OVERRIDE", fields))
+    def _send_rc_override(self, channels: dict[int, int], *, release: bool = False) -> bool:
+        """RC-кадр АТОМАРНО (сборка+запись под self._lock).
+
+        Гейт _rc_released проверяется в точке записи: ПОСЛЕ «отпуска» ни один
+        RC-кадр (read-поток / API / таймер) не уйдёт в транспорт — иначе
+        протухшая инъекция АРМИНГ+ТЯГА после release перевзводила бы арминг
+        (FC держит тягу до BLIMP_RC_TIMEOUT_MS = 15 с).
+        release=True — сам «отпуск»: сначала закрыть гейт, потом писать.
+        False — кадр пропущен гейтом.
+        """
+        with self._lock:
+            if self._rc_released and not release:
+                return False
+            if release:
+                self._rc_released = True
+            fields = {"target_system": self._sysid(), "target_component": 1}
+            for i in range(1, 19):
+                value = int(channels.get(i, RC_IGNORE))
+                if value != RC_IGNORE:
+                    value = max(RC_US_MIN, min(RC_US_MAX, value))
+                fields[f"chan{i}_raw"] = value
+            self._send(encode("RC_CHANNELS_OVERRIDE", fields))
+            return True
 
     def _log_app(self, text: str, severity: str = "INFO") -> None:
         with self._lock:

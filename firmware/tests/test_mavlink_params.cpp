@@ -331,7 +331,8 @@ TEST(link_param_set_rejects_nan)
     uint32_t now_ms = 1000;
 
     // NaN в PARAM_SET: значение не пишется (отравления контура нет),
-    // эхо PARAM_VALUE — с ТЕКУЩИМ значением.
+    // эхо PARAM_VALUE — с ТЕКУЩИМ значением. Ассерции — через isfinite:
+    // CHECK_NEAR с NaN молчит (fabs(NaN) > eps ложно) — тест был бы слеп.
     const float nan_v = std::numeric_limits<float>::quiet_NaN();
     auto frame = param_set_frame(BLIMP_SYSID, "PID_ROLL_KP", nan_v);
     (void)link.parse(frame.data(), frame.size());
@@ -339,8 +340,10 @@ TEST(link_param_set_rejects_nan)
     collect(link, now_ms, msgs, 4);
     auto values = param_values(msgs);
     CHECK(values.size() == 1);
-    CHECK_NEAR(values[0].param_value, 1.5f, 1e-6f);
-    CHECK_NEAR(p.roll.kp, 1.5f, 1e-6f);
+    CHECK(std::isfinite(values[0].param_value));
+    CHECK(values[0].param_value == 1.5f);
+    CHECK(std::isfinite(p.roll.kp));
+    CHECK(p.roll.kp == 1.5f);
 }
 
 TEST(link_param_empty_table_does_not_block_telemetry)
